@@ -7,10 +7,10 @@ use vleue_navigator::prelude::{
     NavMeshSettings, NavMeshUpdateMode, PrimitiveObstacle, Triangulation,
 };
 
-pub const TILE: f32 = 32.0;
+pub const TILE: f32 = 16.0;
 pub const MAP_W: i32 = 64;
 pub const MAP_H: i32 = 48;
-pub const HALF: Vec2 = Vec2::new(1024.0, 768.0);
+pub const HALF: Vec2 = Vec2::new(MAP_W as f32 * TILE * 0.5, MAP_H as f32 * TILE * 0.5);
 pub const PLAYER_SPAWN: Vec2 = Vec2::new(-16.0, -204.0);
 
 // z layers ---------------------------------------------------------------
@@ -376,6 +376,7 @@ fn spawn_arena(mut commands: Commands, assets: Res<GameAssets>) {
                 };
                 let position = wp(col, row);
                 let broken = kind.contains("broken");
+                let wall_collider = Collider::aabb(Vec2::splat(TILE * 0.5));
                 commands.spawn((
                     Sprite {
                         image: wall_image(&assets, kind, col, row),
@@ -387,8 +388,8 @@ fn spawn_arena(mut commands: Commands, assets: Res<GameAssets>) {
                         position.y,
                         y_sort(position.y - (TILE + 1.0) * 0.5),
                     ),
-                    StaticCollider(Collider::aabb(Vec2::splat(16.0))),
-                    navigation_obstacle(Collider::aabb(Vec2::splat(16.0))),
+                    StaticCollider(wall_collider),
+                    navigation_obstacle(wall_collider),
                     NavigationObstacle,
                     DespawnOnExit(GameState::Playing),
                 ));

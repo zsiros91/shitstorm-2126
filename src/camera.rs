@@ -7,9 +7,10 @@ use crate::fx::ScreenShake;
 use crate::player::Player;
 use crate::states::{GameSet, gameplay_active};
 
-/// At 1080p this shows a 640x360 world view, scaling each art pixel 3x.
-const VIEW_SCALE: f32 = 1.0 / 3.0;
-const MAX_VIEW_SCALE: f32 = VIEW_SCALE * 3.0;
+/// Set to 4.0 to try 4x pixel scaling while retaining nearest-neighbor filtering.
+const PIXEL_SCALE: f32 = 3.0;
+const VIEW_SCALE: f32 = 1.0 / PIXEL_SCALE;
+const MAX_VIEW_SCALE: f32 = VIEW_SCALE * 1.5;
 const ZOOM_SENSITIVITY: f32 = 0.12;
 
 /// Z of the camera entity itself. The night overlay is a child, so its

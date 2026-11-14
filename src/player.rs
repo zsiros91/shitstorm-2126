@@ -8,13 +8,14 @@ use crate::arena::{PLAYER_SPAWN, y_sort};
 use crate::assets::GameAssets;
 use crate::camera::OffscreenRenderCamera;
 use crate::collision::{Collider, StaticCollider, move_circle_with_collisions};
-use crate::combat::{Health, HitFlash};
+use crate::combat::{Health, HitFlash, Hurtbox};
 use crate::fx::spawn_dust;
 use crate::states::{GameSet, GameState, gameplay_active};
 use crate::weapon::Weapon;
 
-pub const PLAYER_RADIUS: f32 = 9.0;
-const PLAYER_SIZE: Vec2 = Vec2::new(38.0, 70.0);
+const PLAYER_BODY_RADIUS: f32 = 5.0;
+const PLAYER_HURTBOX_HALF_SIZE: Vec2 = Vec2::new(5.0, 9.0);
+const PLAYER_SIZE: Vec2 = Vec2::new(32.0, 32.0);
 const GUN_RENDER_SIZE: u32 = 40;
 const GUN_RENDER_LAYER: usize = 1;
 const WALK_SPEED: f32 = 112.0;
@@ -22,16 +23,20 @@ const SPRINT_SPEED: f32 = 178.0;
 const STAMINA_MAX: f32 = 100.0;
 const STAMINA_DRAIN: f32 = 30.0;
 const STAMINA_REGEN: f32 = 22.0;
+const IDLE_ANIMATION_STEP: f32 = 0.45;
+const WALK_FRAME_COUNT: usize = 4;
+const WALK_ATLAS_OFFSET: usize = 4;
 
 #[derive(Component)]
 pub struct Player;
 
-/// Walk-cycle state; enemies also use `dir` for their four facing directions.
+/// Player animation state; enemies also use `dir` for their four facing directions.
 #[derive(Component)]
 pub struct WalkAnim {
     pub timer: f32,
     pub frame: usize,
     pub dir: usize,
+    pub moving: bool,
 }
 
 impl Default for WalkAnim {
@@ -40,7 +45,22 @@ impl Default for WalkAnim {
             timer: 0.0,
             frame: 0,
             dir: 0,
+            moving: false,
         }
+    }
+}
+
+fn player_atlas_index(walk: &WalkAnim) -> usize {
+    if walk.moving {
+        WALK_ATLAS_OFFSET + walk.frame
+    } else {
+        walk.frame
+    }
+}
+
+fn set_player_atlas_frame(sprite: &mut Sprite, walk: &WalkAnim) {
+    if let Some(atlas) = &mut sprite.texture_atlas {
+        atlas.index = player_atlas_index(walk);
     }
 }
 
@@ -152,7 +172,11 @@ fn spawn_player(
     commands
         .spawn((
             Sprite {
-                image: assets.player_body[0][0].clone(),
+                image: assets.player_body_sheet.clone(),
+                texture_atlas: Some(TextureAtlas {
+                    layout: assets.player_body_atlas.clone(),
+                    index: 0,
+                }),
                 custom_size: Some(PLAYER_SIZE),
                 ..default()
             },
@@ -164,7 +188,8 @@ fn spawn_player(
             Player,
             Health::new(100.0),
             HitFlash::default(),
-            Collider::circle(PLAYER_RADIUS),
+            Collider::circle(PLAYER_BODY_RADIUS),
+            Hurtbox(Collider::aabb(PLAYER_HURTBOX_HALF_SIZE)),
             WalkAnim::default(),
             Stamina::default(),
             MoveIntent::default(),
@@ -316,17 +341,30 @@ fn player_move(
     // front-facing frames, and aim controls its horizontal mirroring.
     let speed = velocity.length();
     if speed > 8.0 {
+        if !walk.moving {
+            walk.moving = true;
+            walk.timer = 0.0;
+            walk.frame = 0;
+        }
         walk.timer += dt;
         let step = if sprinting { 0.085 } else { 0.12 };
         if walk.timer >= step {
-            walk.timer = 0.0;
-            walk.frame = (walk.frame + 1) % 2;
+            walk.timer %= step;
+            walk.frame = (walk.frame + 1) % WALK_FRAME_COUNT;
         }
     } else {
-        walk.timer = 0.0;
-        walk.frame = 0;
+        if walk.moving {
+            walk.moving = false;
+            walk.timer = 0.0;
+            walk.frame = 0;
+        }
+        walk.timer += dt;
+        if walk.timer >= IDLE_ANIMATION_STEP {
+            walk.timer %= IDLE_ANIMATION_STEP;
+            walk.frame = (walk.frame + 1) % 2;
+        }
     }
-    sprite.image = assets.player_body[0][walk.frame].clone();
+    set_player_atlas_frame(&mut sprite, &walk);
     sprite.custom_size = Some(PLAYER_SIZE);
 }
 
@@ -337,14 +375,13 @@ fn player_aim_visual(
         (&mut Sprite, &mut Transform),
         (With<GunRenderSource>, Without<PlayerGun>, Without<Player>),
     >,
-    assets: Res<GameAssets>,
 ) {
     let Ok((walk, mut sprite, aim)) = player.single_mut() else {
         return;
     };
 
     let looking_left = aim.angle.cos() < -0.001;
-    sprite.image = assets.player_body[0][walk.frame].clone();
+    set_player_atlas_frame(&mut sprite, walk);
     sprite.flip_x = looking_left;
 
     if let Ok(mut gun) = guns.single_mut() {
@@ -362,5 +399,25 @@ fn player_aim_visual(
             aim.angle
         };
         source_transform.rotation = Quat::from_rotation_z(render_angle);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{WalkAnim, player_atlas_index};
+
+    #[test]
+    fn player_animation_frames_match_the_sheet_rows() {
+        let mut animation = WalkAnim::default();
+        assert_eq!(player_atlas_index(&animation), 0);
+
+        animation.frame = 1;
+        assert_eq!(player_atlas_index(&animation), 1);
+
+        animation.moving = true;
+        for frame in 0..4 {
+            animation.frame = frame;
+            assert_eq!(player_atlas_index(&animation), frame + 4);
+        }
     }
 }

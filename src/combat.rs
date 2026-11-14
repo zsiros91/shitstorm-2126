@@ -57,6 +57,20 @@ pub struct Bullet {
     pub friendly: bool,
 }
 
+/// Damage-receiving shape, independent of an entity's movement collider.
+#[derive(Component, Clone, Copy, Debug)]
+pub struct Hurtbox(pub Collider);
+
+impl Hurtbox {
+    pub fn extent_along(&self, direction: Vec2) -> f32 {
+        let direction = direction.normalize_or_zero();
+        match self.0 {
+            Collider::Circle { radius } => radius,
+            Collider::Aabb { half } => direction.abs().dot(half),
+        }
+    }
+}
+
 #[derive(Message, Debug)]
 pub struct Damage {
     pub target: Entity,
@@ -100,7 +114,7 @@ pub fn bullet_collision(
     assets: Res<crate::assets::GameAssets>,
     bullets: Query<(Entity, &Transform, &Velocity, &Bullet)>,
     enemies: Query<(Entity, &Transform, &Collider), With<Enemy>>,
-    players: Query<(Entity, &Transform, &Collider), (With<Player>, Without<Bullet>)>,
+    players: Query<(Entity, &Transform, &Hurtbox), (With<Player>, Without<Bullet>)>,
     statics: Query<
         (&Transform, &StaticCollider),
         (Without<Enemy>, Without<Player>, Without<Bullet>),
@@ -150,11 +164,14 @@ pub fn bullet_collision(
                 }
             }
         } else {
-            for (target, target_tf, collider) in &players {
-                let radius = collider.radius() + bullet.radius;
-                if let Some(hit_t) =
-                    segment_circle_toi(start, end, target_tf.translation.xy(), radius)
-                {
+            for (target, target_tf, hurtbox) in &players {
+                if let Some(hit_t) = segment_hurtbox_toi(
+                    start,
+                    end,
+                    target_tf.translation.xy(),
+                    *hurtbox,
+                    bullet.radius,
+                ) {
                     if nearest_target.map_or(true, |(nearest, _)| hit_t < nearest) {
                         nearest_target = Some((hit_t, target));
                     }
@@ -185,6 +202,23 @@ pub fn bullet_collision(
     }
 }
 
+fn segment_hurtbox_toi(
+    start: Vec2,
+    end: Vec2,
+    center: Vec2,
+    hurtbox: Hurtbox,
+    projectile_radius: f32,
+) -> Option<f32> {
+    match hurtbox.0 {
+        Collider::Circle { radius } => {
+            segment_circle_toi(start, end, center, radius + projectile_radius)
+        }
+        Collider::Aabb { half } => {
+            segment_aabb_toi(start, end, center, half + Vec2::splat(projectile_radius))
+        }
+    }
+}
+
 fn target_precedes_obstacle(target_t: f32, obstacle_t: Option<f32>) -> bool {
     obstacle_t.map_or(true, |obstacle_t| target_t < obstacle_t)
 }
@@ -199,6 +233,31 @@ mod tests {
         assert!(target_precedes_obstacle(0.2, Some(0.3)));
         assert!(target_precedes_obstacle(0.2, None));
         assert!(!target_precedes_obstacle(0.3, Some(0.3)));
+    }
+
+    #[test]
+    fn player_hurtbox_uses_torso_bounds_for_projectiles() {
+        let hurtbox = Hurtbox(Collider::aabb(Vec2::new(5.0, 9.0)));
+        assert!(
+            segment_hurtbox_toi(
+                Vec2::new(-20.0, 0.0),
+                Vec2::new(20.0, 0.0),
+                Vec2::ZERO,
+                hurtbox,
+                1.0,
+            )
+            .is_some()
+        );
+        assert!(
+            segment_hurtbox_toi(
+                Vec2::new(-20.0, 10.1),
+                Vec2::new(20.0, 10.1),
+                Vec2::ZERO,
+                hurtbox,
+                1.0,
+            )
+            .is_none()
+        );
     }
 }
 

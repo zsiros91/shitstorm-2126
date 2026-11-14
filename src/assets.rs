@@ -41,7 +41,8 @@ pub struct GameAssets {
     pub turret_head: Handle<Image>,
 
     // characters -------------------------------------------------------
-    pub player_body: [[Handle<Image>; 2]; 4],
+    pub player_body_sheet: Handle<Image>,
+    pub player_body_atlas: Handle<TextureAtlasLayout>,
     pub player_gun: Handle<Image>,
     pub raider_body: [[Handle<Image>; 2]; 4],
     pub raider_gun: Handle<Image>,
@@ -75,6 +76,16 @@ pub struct GameAssets {
 
 impl FromWorld for GameAssets {
     fn from_world(world: &mut World) -> Self {
+        let player_body_atlas =
+            world
+                .resource_mut::<Assets<TextureAtlasLayout>>()
+                .add(TextureAtlasLayout::from_grid(
+                    UVec2::splat(32),
+                    4,
+                    2,
+                    None,
+                    None,
+                ));
         let assets = world.resource::<AssetServer>();
         let load = |path: &'static str| assets.load::<Image>(path);
         Self {
@@ -175,24 +186,8 @@ impl FromWorld for GameAssets {
             turret: load("sprites/turret.png"),
             turret_head: load("sprites/turret_head.png"),
 
-            player_body: [
-                [
-                    load("sprites/player_body_0_0.png"),
-                    load("sprites/player_body_0_1.png"),
-                ],
-                [
-                    load("sprites/player_body_1_0.png"),
-                    load("sprites/player_body_1_1.png"),
-                ],
-                [
-                    load("sprites/player_body_2_0.png"),
-                    load("sprites/player_body_2_1.png"),
-                ],
-                [
-                    load("sprites/player_body_3_0.png"),
-                    load("sprites/player_body_3_1.png"),
-                ],
-            ],
+            player_body_sheet: load("sprites/player_body_sprite_sheet.png"),
+            player_body_atlas,
             player_gun: load("sprites/player_gun.png"),
             raider_body: [
                 [

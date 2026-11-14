@@ -6,6 +6,7 @@ use bevy::window::PrimaryWindow;
 
 use crate::assets::GameAssets;
 use crate::collision::{Collider, StaticCollider};
+use crate::combat::Hurtbox;
 use crate::enemy::Enemy;
 use crate::player::Player;
 use crate::states::{GameSet, GameState};
@@ -73,6 +74,10 @@ fn debug_keys(
 ) {
     if keys.just_pressed(KeyCode::F1) {
         flags.show_colliders = !flags.show_colliders;
+        info!(
+            "collision overlay={} (cyan=player body, magenta=player hurtbox, green=enemies, amber=obstacles)",
+            flags.show_colliders
+        );
     }
 
     if keys.just_pressed(KeyCode::F4) {
@@ -170,7 +175,7 @@ fn debug_status(
         "player={:?} enemies={} sprites_ready={}",
         player_position,
         enemies.iter().count(),
-        images.get(&assets.player_body[0][0]).is_some()
+        images.get(&assets.player_body_sheet).is_some()
     );
 }
 
@@ -215,42 +220,46 @@ fn auto_screenshot(
 fn debug_draw(
     flags: Res<DebugFlags>,
     mut gizmos: Gizmos,
-    colliders: Query<(&Transform, &Collider)>,
+    player: Query<(&Transform, &Collider, &Hurtbox), With<Player>>,
+    colliders: Query<(&Transform, &Collider), (Without<Player>, Without<StaticCollider>)>,
     statics: Query<(&Transform, &StaticCollider)>,
 ) {
     if !flags.show_colliders {
         return;
     }
 
-    for (transform, collider) in &colliders {
+    for (transform, body, hurtbox) in &player {
         let center = transform.translation.xy();
-        match collider {
-            Collider::Circle { radius } => {
-                gizmos.circle_2d(
-                    Isometry2d::from_translation(center),
-                    *radius,
-                    Color::srgb(0.2, 1.0, 0.3),
-                );
-            }
-            Collider::Aabb { half } => {
-                draw_aabb(&mut gizmos, center, *half, Color::srgb(0.2, 1.0, 0.3));
-            }
-        }
+        draw_collider(&mut gizmos, center, *body, Color::srgb(0.2, 0.8, 1.0));
+        draw_collider(&mut gizmos, center, hurtbox.0, Color::srgb(1.0, 0.2, 0.7));
+    }
+
+    for (transform, collider) in &colliders {
+        draw_collider(
+            &mut gizmos,
+            transform.translation.xy(),
+            *collider,
+            Color::srgb(0.2, 1.0, 0.3),
+        );
     }
 
     for (transform, static_collider) in &statics {
-        let center = transform.translation.xy();
-        match static_collider.0 {
-            Collider::Circle { radius } => {
-                gizmos.circle_2d(
-                    Isometry2d::from_translation(center),
-                    radius,
-                    Color::srgb(1.0, 0.85, 0.2),
-                );
-            }
-            Collider::Aabb { half } => {
-                draw_aabb(&mut gizmos, center, half, Color::srgb(1.0, 0.85, 0.2));
-            }
+        draw_collider(
+            &mut gizmos,
+            transform.translation.xy(),
+            static_collider.0,
+            Color::srgb(1.0, 0.65, 0.15),
+        );
+    }
+}
+
+fn draw_collider(gizmos: &mut Gizmos, center: Vec2, collider: Collider, color: Color) {
+    match collider {
+        Collider::Circle { radius } => {
+            gizmos.circle_2d(Isometry2d::from_translation(center), radius, color);
+        }
+        Collider::Aabb { half } => {
+            draw_aabb(gizmos, center, half, color);
         }
     }
 }

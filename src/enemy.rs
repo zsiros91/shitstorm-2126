@@ -5,7 +5,7 @@ use crate::assets::GameAssets;
 use crate::collision::{
     Collider, StaticCollider, move_circle_with_collisions, segment_aabb_hit, segment_circle_hit,
 };
-use crate::combat::{Bullet, Damage, Health, HitFlash, Lifetime, Velocity};
+use crate::combat::{Bullet, Damage, Health, HitFlash, Hurtbox, Lifetime, Velocity};
 use crate::fx::{FadeOut, ScreenShake, spawn_burst, spawn_tracer};
 use crate::healthbar::spawn_health_bar;
 use crate::player::{Player, WalkAnim};
@@ -60,8 +60,8 @@ impl Default for EnemySpawner {
             timer: 1.5,
             interval: 2.6,
             min_interval: 0.75,
-            wave_size: 20,
-            max_alive: 30,
+            wave_size: 1,
+            max_alive: 8,
             elapsed: 0.0,
         }
     }
@@ -385,7 +385,7 @@ fn enemy_ai(
     time: Res<Time>,
     arena: Res<Arena>,
     snapshot: Res<EnemySnapshot>,
-    player: Query<(Entity, &Transform, &Collider), (With<Player>, Without<Enemy>)>,
+    player: Query<(Entity, &Transform, &Collider, &Hurtbox), (With<Player>, Without<Enemy>)>,
     navmeshes: Res<Assets<NavMesh>>,
     navmesh_entities: Query<(&ManagedNavMesh, &NavMeshStatus)>,
     mut enemies: Query<
@@ -407,7 +407,8 @@ fn enemy_ai(
     mut images: ResMut<Assets<Image>>,
     mut shake: ResMut<ScreenShake>,
 ) {
-    let Ok((player_entity, player_transform, player_collider)) = player.single() else {
+    let Ok((player_entity, player_transform, player_collider, player_hurtbox)) = player.single()
+    else {
         return;
     };
     let player_position = player_transform.translation.xy();
@@ -432,7 +433,7 @@ fn enemy_ai(
         let to_player = player_position - position;
         let center_distance = to_player.length();
         let direction = to_player.normalize_or_zero();
-        let attack_distance = enemy.attack_range + player_collider.radius() + radius;
+        let attack_distance = enemy.attack_range + player_hurtbox.extent_along(direction) + radius;
         let can_see = !line_blocked(position, player_position, &statics);
 
         let path_direction = if center_distance > attack_distance * 0.9 {
