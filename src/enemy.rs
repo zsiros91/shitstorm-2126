@@ -5,7 +5,9 @@ use crate::assets::GameAssets;
 use crate::collision::{
     Collider, StaticCollider, move_circle_with_collisions, segment_aabb_hit, segment_circle_hit,
 };
-use crate::combat::{Bullet, Damage, Health, HitFlash, Hurtbox, Lifetime, Velocity};
+use crate::combat::{
+    BULLET_SPRITE_SIZE, Bullet, Damage, Health, HitFlash, Hurtbox, Lifetime, Velocity,
+};
 use crate::fx::{FadeOut, ScreenShake, spawn_burst, spawn_tracer};
 use crate::healthbar::spawn_health_bar;
 use crate::player::{Player, WalkAnim};
@@ -18,8 +20,53 @@ use std::collections::HashMap;
 pub enum EnemyKind {
     /// Ranged bandit: keeps its distance and shoots.
     Raider,
-    /// Fast melee mob: rushes and claws.
-    Infected,
+    /// Melee soldier that closes distance and attacks.
+    MonsterSoldier,
+}
+
+#[derive(Component, Default)]
+struct EnemyAnimation {
+    state: EnemyAnimationState,
+    elapsed: f32,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum EnemyAnimationState {
+    #[default]
+    Idle,
+    Walking,
+    Attacking,
+}
+
+const MONSTER_ATLAS_COLUMNS: usize = 14;
+const MONSTER_IDLE_FRAME_COUNT: usize = 2;
+const MONSTER_WALK_FRAME_COUNT: usize = 4;
+const MONSTER_ATTACK_FRAME_COUNT: usize = 10;
+const MONSTER_WALK_START: usize = 0;
+const MONSTER_ATTACK_START: usize = MONSTER_WALK_FRAME_COUNT;
+const MONSTER_IDLE_FRAME_STEP: f32 = 0.45;
+const MONSTER_WALK_FRAME_STEP: f32 = 0.12;
+const MONSTER_ATTACK_FRAME_STEP: f32 = 0.06;
+
+fn monster_atlas_index(state: EnemyAnimationState, elapsed: f32) -> usize {
+    let (row, frame) = match state {
+        EnemyAnimationState::Idle => (
+            0,
+            (elapsed / MONSTER_IDLE_FRAME_STEP) as usize % MONSTER_IDLE_FRAME_COUNT,
+        ),
+        EnemyAnimationState::Walking => (
+            1,
+            MONSTER_WALK_START
+                + (elapsed / MONSTER_WALK_FRAME_STEP) as usize % MONSTER_WALK_FRAME_COUNT,
+        ),
+        EnemyAnimationState::Attacking => (
+            1,
+            MONSTER_ATTACK_START
+                + ((elapsed / MONSTER_ATTACK_FRAME_STEP) as usize)
+                    .min(MONSTER_ATTACK_FRAME_COUNT - 1),
+        ),
+    };
+    row * MONSTER_ATLAS_COLUMNS + frame
 }
 
 #[derive(Component, Clone, Copy, Debug)]
@@ -60,8 +107,8 @@ impl Default for EnemySpawner {
             timer: 1.5,
             interval: 2.6,
             min_interval: 0.75,
-            wave_size: 1,
-            max_alive: 8,
+            wave_size: 5,
+            max_alive: 40,
             elapsed: 0.0,
         }
     }
@@ -129,20 +176,31 @@ pub fn spawn_enemy(
             (64.0, 10.0, 22.0, 210.0, 1.15, true, 520.0),
             9.0,
         ),
-        EnemyKind::Infected => (
-            Vec2::new(24.0, 36.0),
-            34.0,
-            (96.0, 12.0, 0.0, 26.0, 0.7, false, 0.0),
+        EnemyKind::MonsterSoldier => (
+            Vec2::splat(32.0),
+            18.0,
+            (80.0, 12.0, 0.0, 2.0, 0.7, false, 0.0),
             9.0,
         ),
     };
 
     let (speed, damage, muzzle_offset, attack_range, attack_interval, ranged, bullet_speed) = stats;
+    let (image, texture_atlas) = match kind {
+        EnemyKind::Raider => (frame_of(assets, kind, 0, 0), None),
+        EnemyKind::MonsterSoldier => (
+            assets.monster_body_sheet.clone(),
+            Some(TextureAtlas {
+                layout: assets.monster_body_atlas.clone(),
+                index: 0,
+            }),
+        ),
+    };
 
     let entity = commands
         .spawn((
             Sprite {
-                image: frame_of(assets, kind, 0, 0),
+                image,
+                texture_atlas,
                 custom_size: Some(size),
                 ..default()
             },
@@ -166,6 +224,7 @@ pub fn spawn_enemy(
             Collider::circle(radius),
             HitFlash::default(),
             WalkAnim::default(),
+            EnemyAnimation::default(),
             EnemyPath::with_initial_jitter(),
             DespawnOnExit(GameState::Playing),
         ))
@@ -173,11 +232,11 @@ pub fn spawn_enemy(
             parent.spawn((
                 Sprite {
                     image: assets.shadow_small.clone(),
-                    custom_size: Some(Vec2::new(20.0, 13.0)),
-                    color: Color::srgba(1.0, 1.0, 1.0, 0.5),
+                    custom_size: Some(Vec2::new(24.0, 12.0)),
+                    color: Color::srgba(1.0, 1.0, 1.0, 0.65),
                     ..default()
                 },
-                Transform::from_xyz(2.0, -5.0, -1.4),
+                Transform::from_xyz(2.0, -14.0, -1.4),
             ));
             if kind == EnemyKind::Raider {
                 parent.spawn((
@@ -271,7 +330,7 @@ fn path_direction(path: &mut EnemyPath, position: Vec2) -> Option<Vec2> {
 fn frame_of(assets: &GameAssets, kind: EnemyKind, dir: usize, frame: usize) -> Handle<Image> {
     match kind {
         EnemyKind::Raider => assets.raider_body[dir][frame].clone(),
-        EnemyKind::Infected => assets.infected_body[dir][frame].clone(),
+        EnemyKind::MonsterSoldier => assets.monster_body_sheet.clone(),
     }
 }
 
@@ -333,13 +392,7 @@ fn spawn_edge_enemies(
             position = random_edge_point(&arena, 40.0);
         }
 
-        let kind = if fastrand::f32() < 0.45 + 0.2 * ramp {
-            EnemyKind::Infected
-        } else {
-            EnemyKind::Raider
-        };
-
-        spawn_enemy(&mut commands, &assets, kind, position);
+        spawn_enemy(&mut commands, &assets, EnemyKind::MonsterSoldier, position);
     }
 }
 
@@ -380,6 +433,15 @@ fn line_blocked(
     false
 }
 
+fn effective_attack_distance(
+    attack_range: f32,
+    enemy_radius: f32,
+    player_hurtbox: &Hurtbox,
+    direction: Vec2,
+) -> f32 {
+    attack_range + enemy_radius + player_hurtbox.extent_along(direction)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn enemy_ai(
     time: Res<Time>,
@@ -394,6 +456,7 @@ fn enemy_ai(
             &mut Transform,
             &mut Enemy,
             &mut WalkAnim,
+            &mut EnemyAnimation,
             &Collider,
             &mut EnemyPath,
         ),
@@ -426,14 +489,17 @@ fn enemy_ai(
             .map(|(static_transform, collider)| (static_transform.translation.xy(), collider.0)),
     );
 
-    for (entity, mut transform, mut enemy, mut walk, collider, mut path) in &mut enemies {
+    for (entity, mut transform, mut enemy, mut walk, mut animation, collider, mut path) in
+        &mut enemies
+    {
         let position = transform.translation.xy();
         let radius = collider.radius();
 
         let to_player = player_position - position;
         let center_distance = to_player.length();
         let direction = to_player.normalize_or_zero();
-        let attack_distance = enemy.attack_range + player_hurtbox.extent_along(direction) + radius;
+        let attack_distance =
+            effective_attack_distance(enemy.attack_range, radius, player_hurtbox, direction);
         let can_see = !line_blocked(position, player_position, &statics);
 
         let path_direction = if center_distance > attack_distance * 0.9 {
@@ -529,14 +595,35 @@ fn enemy_ai(
         walk.dir = dir_from_angle(face_angle);
 
         let moving = steered.length_squared() > 100.0;
-        if moving {
-            walk.timer += dt;
-            let step = if enemy.kind == EnemyKind::Infected {
-                0.09
+        if enemy.kind == EnemyKind::MonsterSoldier {
+            if animation.state == EnemyAnimationState::Attacking {
+                animation.elapsed += dt;
+                if animation.elapsed
+                    >= MONSTER_ATTACK_FRAME_STEP * MONSTER_ATTACK_FRAME_COUNT as f32
+                {
+                    animation.state = if moving {
+                        EnemyAnimationState::Walking
+                    } else {
+                        EnemyAnimationState::Idle
+                    };
+                    animation.elapsed = 0.0;
+                }
             } else {
-                0.12
-            };
-            if walk.timer >= step {
+                let next_state = if moving {
+                    EnemyAnimationState::Walking
+                } else {
+                    EnemyAnimationState::Idle
+                };
+                if animation.state != next_state {
+                    animation.state = next_state;
+                    animation.elapsed = 0.0;
+                } else {
+                    animation.elapsed += dt;
+                }
+            }
+        } else if moving {
+            walk.timer += dt;
+            if walk.timer >= 0.12 {
                 walk.timer = 0.0;
                 walk.frame = (walk.frame + 1) % 2;
             }
@@ -568,8 +655,12 @@ fn enemy_ai(
                 &mut shake,
             );
         } else {
-            if center_distance > attack_distance + 4.0 {
+            if center_distance > attack_distance {
                 continue;
+            }
+            if enemy.kind == EnemyKind::MonsterSoldier {
+                animation.state = EnemyAnimationState::Attacking;
+                animation.elapsed = 0.0;
             }
             enemy.attack_cooldown = enemy.attack_interval;
             damage.write(Damage {
@@ -610,7 +701,7 @@ fn fire_raider(
     commands.spawn((
         Sprite {
             image: assets.bullet.clone(),
-            custom_size: Some(Vec2::new(11.0, 4.0)),
+            custom_size: Some(BULLET_SPRITE_SIZE),
             color: Color::srgb(1.0, 0.66, 0.42),
             ..default()
         },
@@ -656,16 +747,34 @@ fn fire_raider(
 }
 
 fn animate_enemies(
-    time: Res<Time>,
     assets: Res<GameAssets>,
-    mut enemies: Query<(&Enemy, &WalkAnim, &mut Sprite, &mut Transform), Changed<WalkAnim>>,
+    mut enemies: Query<(
+        &Enemy,
+        &WalkAnim,
+        &EnemyAnimation,
+        &mut Sprite,
+        &mut Transform,
+    )>,
     mut guns: Query<(&mut Transform, &ChildOf), (With<EnemyGun>, Without<Enemy>)>,
     parents: Query<&Enemy>,
 ) {
-    let _ = time;
-    for (enemy, walk, mut sprite, mut transform) in &mut enemies {
-        sprite.image = frame_of(&assets, enemy.kind, walk.dir, walk.frame);
-        sprite.custom_size = Some(Vec2::new(24.0, 36.0));
+    for (enemy, walk, animation, mut sprite, mut transform) in &mut enemies {
+        match enemy.kind {
+            EnemyKind::Raider => {
+                sprite.image = frame_of(&assets, enemy.kind, walk.dir, walk.frame);
+                sprite.custom_size = Some(Vec2::new(24.0, 36.0));
+                sprite.texture_atlas = None;
+            }
+            EnemyKind::MonsterSoldier => {
+                let frame = monster_atlas_index(animation.state, animation.elapsed);
+                sprite.image = assets.monster_body_sheet.clone();
+                if let Some(atlas) = &mut sprite.texture_atlas {
+                    atlas.index = frame;
+                }
+                sprite.custom_size = Some(Vec2::splat(32.0));
+                sprite.flip_x = walk.dir == 1;
+            }
+        }
         transform.translation.z = y_sort(transform.translation.y - ACTOR_SORT_OFFSET);
     }
 
@@ -680,15 +789,20 @@ fn animate_enemies(
 
 #[cfg(test)]
 mod tests {
-    use super::{EnemyPath, EnemySpawner, NavMesh, path_direction, spawn_batch_size};
+    use super::{
+        EnemyAnimationState, EnemyPath, EnemySpawner, NavMesh, effective_attack_distance,
+        monster_atlas_index, path_direction, spawn_batch_size,
+    };
+    use crate::collision::Collider;
+    use crate::combat::Hurtbox;
     use bevy::prelude::{Vec2, default};
 
     #[test]
     fn enemies_are_enabled_by_default() {
         let spawner = EnemySpawner::default();
         assert!(spawner.enabled);
-        assert_eq!(spawner.wave_size, 100);
-        assert_eq!(spawner.max_alive, 100);
+        assert_eq!(spawner.wave_size, 5);
+        assert_eq!(spawner.max_alive, 40);
     }
 
     #[test]
@@ -696,6 +810,23 @@ mod tests {
         assert_eq!(spawn_batch_size(100, 0, 100), 100);
         assert_eq!(spawn_batch_size(100, 95, 100), 5);
         assert_eq!(spawn_batch_size(100, 100, 100), 0);
+    }
+
+    #[test]
+    fn monster_animation_frames_use_idle_walk_and_attack_rows() {
+        assert_eq!(monster_atlas_index(EnemyAnimationState::Idle, 0.0), 0);
+        assert_eq!(monster_atlas_index(EnemyAnimationState::Idle, 0.45), 1);
+        assert_eq!(monster_atlas_index(EnemyAnimationState::Walking, 0.0), 14);
+        assert_eq!(monster_atlas_index(EnemyAnimationState::Walking, 0.37), 17);
+        assert_eq!(monster_atlas_index(EnemyAnimationState::Attacking, 0.0), 18);
+        assert_eq!(monster_atlas_index(EnemyAnimationState::Attacking, 1.0), 27);
+    }
+
+    #[test]
+    fn monster_soldier_melee_reach_only_extends_slightly_past_contact() {
+        let hurtbox = Hurtbox(Collider::aabb(Vec2::new(5.0, 9.0)));
+        assert_eq!(effective_attack_distance(2.0, 9.0, &hurtbox, Vec2::X), 16.0);
+        assert_eq!(effective_attack_distance(2.0, 9.0, &hurtbox, Vec2::Y), 20.0);
     }
 
     #[test]

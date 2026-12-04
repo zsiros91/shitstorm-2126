@@ -138,7 +138,7 @@ fn setup_gun_render_target(
     commands.insert_resource(GunRenderTarget(target.clone()));
 
     commands.spawn((
-        Sprite::from_image(assets.player_gun.clone()),
+        Sprite::from_image(assets.rifle_auto_g36.clone()),
         Transform::from_xyz(0.0, 0.0, 0.0),
         GunRenderSource,
         RenderLayers::layer(GUN_RENDER_LAYER),
@@ -195,18 +195,18 @@ fn spawn_player(
             MoveIntent::default(),
             Aim::default(),
             MoveVelocity::default(),
-            Weapon::rifle(),
+            Weapon::rifle_auto_g36(),
             DespawnOnExit(GameState::Playing),
         ))
         .with_children(|parent| {
             parent.spawn((
                 Sprite {
                     image: assets.shadow_small.clone(),
-                    custom_size: Some(Vec2::new(22.0, 14.0)),
-                    color: Color::srgba(1.0, 1.0, 1.0, 0.5),
+                    custom_size: Some(Vec2::new(24.0, 12.0)),
+                    color: Color::srgba(1.0, 1.0, 1.0, 0.65),
                     ..default()
                 },
-                Transform::from_xyz(2.0, -PLAYER_SIZE.y * 0.5 + 6.0, -1.4),
+                Transform::from_xyz(2.0, -PLAYER_SIZE.y * 0.5 + 2.0, -1.4),
             ));
             parent.spawn((
                 Sprite {
@@ -369,14 +369,15 @@ fn player_move(
 }
 
 fn player_aim_visual(
-    mut player: Query<(&WalkAnim, &mut Sprite, &Aim), With<Player>>,
+    assets: Res<GameAssets>,
+    mut player: Query<(&WalkAnim, &mut Sprite, &Aim, &Weapon), With<Player>>,
     mut guns: Query<&mut Transform, (With<PlayerGun>, Without<GunRenderSource>, Without<Player>)>,
     mut gun_source: Query<
         (&mut Sprite, &mut Transform),
         (With<GunRenderSource>, Without<PlayerGun>, Without<Player>),
     >,
 ) {
-    let Ok((walk, mut sprite, aim)) = player.single_mut() else {
+    let Ok((walk, mut sprite, aim, weapon)) = player.single_mut() else {
         return;
     };
 
@@ -392,6 +393,10 @@ fn player_aim_visual(
     }
 
     if let Ok((mut source_sprite, mut source_transform)) = gun_source.single_mut() {
+        source_sprite.image = match weapon.kind {
+            crate::weapon::WeaponKind::RifleAutoG36 => assets.rifle_auto_g36.clone(),
+            crate::weapon::WeaponKind::RifleAutoAa12 => assets.rifle_auto_aa12.clone(),
+        };
         source_sprite.flip_x = looking_left;
         let render_angle = if looking_left {
             aim.angle + std::f32::consts::PI

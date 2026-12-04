@@ -1,18 +1,43 @@
+use bevy::input::mouse::MouseWheel;
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 
 use crate::arena::Z_BRIGHT;
 use crate::assets::GameAssets;
-use crate::combat::{Bullet, Lifetime, Velocity};
+use crate::combat::{BULLET_SPRITE_SIZE, Bullet, Lifetime, Velocity};
 use crate::fx::{FadeOut, ScreenShake, spawn_casing, spawn_tracer};
 use crate::player::{Aim, Player};
 use crate::states::{GameSet, GameState, gameplay_active};
 use crate::ui::cursor_over_hud;
 
-const MAG_SIZE: u32 = 24;
+const G36_MAG_SIZE: u32 = 30;
+const AA12_MAG_SIZE: u32 = 20;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WeaponKind {
+    RifleAutoG36,
+    RifleAutoAa12,
+}
+
+impl WeaponKind {
+    pub fn slot(self) -> u8 {
+        match self {
+            Self::RifleAutoG36 => 1,
+            Self::RifleAutoAa12 => 2,
+        }
+    }
+
+    pub fn hud_label(self) -> &'static str {
+        match self {
+            Self::RifleAutoG36 => "5.56 // G36",
+            Self::RifleAutoAa12 => "12G // AA12 AUTO",
+        }
+    }
+}
 
 #[derive(Component)]
 pub struct Weapon {
+    pub kind: WeaponKind,
     pub damage: f32,
     pub bullet_radius: f32,
     pub bullet_speed: f32,
@@ -26,24 +51,78 @@ pub struct Weapon {
     pub reload_left: f32,
     pub reloading: bool,
     pub spread: f32,
+    pub pellet_count: u8,
+    /// Maximum distance a projectile can travel, in world units.
+    pub range: f32,
+    g36_mag: u32,
+    aa12_mag: u32,
 }
 
 impl Weapon {
-    pub fn rifle() -> Self {
+    pub fn rifle_auto_g36() -> Self {
         Self {
+            kind: WeaponKind::RifleAutoG36,
             damage: 22.0,
             bullet_radius: 4.0,
             bullet_speed: 940.0,
             muzzle_offset: 23.0,
             fire_interval: 0.11,
             cooldown: 0.0,
-            mag: MAG_SIZE,
-            mag_size: MAG_SIZE,
+            mag: G36_MAG_SIZE,
+            mag_size: G36_MAG_SIZE,
             reload_time: 1.5,
             reload_left: 0.0,
             reloading: false,
-            spread: 0.035,
+            spread: 0.05,
+            pellet_count: 1,
+            range: 1316.0,
+            g36_mag: G36_MAG_SIZE,
+            aa12_mag: AA12_MAG_SIZE,
         }
+    }
+
+    pub fn switch_to(&mut self, kind: WeaponKind) {
+        if self.kind == kind {
+            return;
+        }
+
+        match self.kind {
+            WeaponKind::RifleAutoG36 => self.g36_mag = self.mag,
+            WeaponKind::RifleAutoAa12 => self.aa12_mag = self.mag,
+        }
+
+        self.kind = kind;
+        match kind {
+            WeaponKind::RifleAutoG36 => {
+                self.damage = 22.0;
+                self.bullet_radius = 4.0;
+                self.bullet_speed = 940.0;
+                self.muzzle_offset = 23.0;
+                self.fire_interval = 0.11;
+                self.mag_size = G36_MAG_SIZE;
+                self.reload_time = 1.5;
+                self.spread = 0.05;
+                self.pellet_count = 1;
+                self.range = 1316.0;
+                self.mag = self.g36_mag;
+            }
+            WeaponKind::RifleAutoAa12 => {
+                self.damage = 4.5;
+                self.bullet_radius = 2.0;
+                self.bullet_speed = 760.0;
+                self.muzzle_offset = 22.0;
+                self.fire_interval = 0.3;
+                self.mag_size = AA12_MAG_SIZE;
+                self.reload_time = 1.8;
+                self.spread = 0.28;
+                self.pellet_count = 10;
+                self.range = 360.0;
+                self.mag = self.aa12_mag;
+            }
+        }
+        self.cooldown = 0.0;
+        self.reloading = false;
+        self.reload_left = 0.0;
     }
 
     /// 0.0..=1.0 progress of the current reload, for the HUD gauge.
@@ -62,7 +141,7 @@ impl Plugin for WeaponPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(
             Update,
-            (player_reload, player_fire)
+            (switch_weapon, player_reload, player_fire)
                 .chain()
                 .in_set(GameSet::Combat)
                 // spawn rounds before this frame's swept collision test, or
@@ -71,6 +150,38 @@ impl Plugin for WeaponPlugin {
                 .before(crate::combat::bullet_collision)
                 .run_if(gameplay_active),
         );
+    }
+}
+
+fn switch_weapon(
+    keys: Res<ButtonInput<KeyCode>>,
+    mut scroll: MessageReader<MouseWheel>,
+    window: Single<Entity, With<PrimaryWindow>>,
+    mut player: Query<&mut Weapon, With<Player>>,
+) {
+    let Ok(mut weapon) = player.single_mut() else {
+        return;
+    };
+
+    let mut scrolled = false;
+    for event in scroll.read() {
+        scrolled |= event.window == *window && event.y != 0.0;
+    }
+    let selected = if keys.just_pressed(KeyCode::Digit1) {
+        Some(WeaponKind::RifleAutoG36)
+    } else if keys.just_pressed(KeyCode::Digit2) {
+        Some(WeaponKind::RifleAutoAa12)
+    } else if scrolled {
+        Some(match weapon.kind {
+            WeaponKind::RifleAutoG36 => WeaponKind::RifleAutoAa12,
+            WeaponKind::RifleAutoAa12 => WeaponKind::RifleAutoG36,
+        })
+    } else {
+        None
+    };
+
+    if let Some(kind) = selected {
+        weapon.switch_to(kind);
     }
 }
 
@@ -130,43 +241,46 @@ fn player_fire(
     weapon.cooldown = weapon.fire_interval;
     weapon.mag -= 1;
 
-    let spread = (fastrand::f32() - 0.5) * 2.0 * weapon.spread;
-    let angle = aim.angle + spread;
-    let direction = Vec2::from_angle(angle);
-
     let origin = transform.translation.xy();
-    let muzzle = origin + direction * weapon.muzzle_offset;
+    let aim_direction = Vec2::from_angle(aim.angle);
+    let muzzle = origin + aim_direction * weapon.muzzle_offset;
 
-    // the projectile
-    commands.spawn((
-        Sprite {
-            image: assets.bullet.clone(),
-            custom_size: Some(Vec2::new(12.0, 5.0)),
-            color: Color::srgb(1.0, 0.94, 0.72),
-            ..default()
-        },
-        Transform::from_xyz(muzzle.x, muzzle.y, Z_BRIGHT)
-            .with_rotation(Quat::from_rotation_z(angle)),
-        Velocity(direction * weapon.bullet_speed),
-        Bullet {
-            damage: weapon.damage,
-            radius: weapon.bullet_radius,
-            friendly: true,
-        },
-        Lifetime(1.4),
-        DespawnOnExit(GameState::Playing),
-    ));
+    for _ in 0..weapon.pellet_count {
+        let spread = triangular_spread(weapon.spread, fastrand::f32(), fastrand::f32());
+        let angle = aim.angle + spread;
+        let direction = Vec2::from_angle(angle);
+        let pellet_muzzle = origin + direction * weapon.muzzle_offset;
 
-    spawn_tracer(
-        &mut commands,
-        &mut images,
-        &assets,
-        muzzle,
-        muzzle + direction * 46.0,
-        Color::srgba(1.0, 0.9, 0.6, 0.7),
-        2.0,
-        0.05,
-    );
+        commands.spawn((
+            Sprite {
+                image: assets.bullet.clone(),
+                custom_size: Some(BULLET_SPRITE_SIZE),
+                color: Color::srgb(1.0, 0.94, 0.72),
+                ..default()
+            },
+            Transform::from_xyz(pellet_muzzle.x, pellet_muzzle.y, Z_BRIGHT)
+                .with_rotation(Quat::from_rotation_z(angle)),
+            Velocity(direction * weapon.bullet_speed),
+            Bullet {
+                damage: weapon.damage,
+                radius: weapon.bullet_radius,
+                friendly: true,
+            },
+            Lifetime(weapon.range / weapon.bullet_speed),
+            DespawnOnExit(GameState::Playing),
+        ));
+
+        spawn_tracer(
+            &mut commands,
+            &mut images,
+            &assets,
+            pellet_muzzle,
+            pellet_muzzle + direction * 46.0,
+            Color::srgba(1.0, 0.9, 0.6, 0.7),
+            2.0,
+            0.05,
+        );
+    }
 
     // muzzle flash sprite
     commands.spawn((
@@ -177,7 +291,7 @@ fn player_fire(
             ..default()
         },
         Transform::from_xyz(muzzle.x, muzzle.y, Z_BRIGHT + 1.0)
-            .with_rotation(Quat::from_rotation_z(angle)),
+            .with_rotation(Quat::from_rotation_z(aim.angle)),
         FadeOut {
             timer: 0.05,
             duration: 0.05,
@@ -185,11 +299,10 @@ fn player_fire(
         DespawnOnExit(GameState::Playing),
     ));
     // ejected casing
-    let eject = Vec2::from_angle(angle + std::f32::consts::FRAC_PI_2);
+    let eject = Vec2::from_angle(aim.angle + std::f32::consts::FRAC_PI_2);
     let speed = 40.0 + fastrand::f32() * 45.0;
     spawn_casing(
         &mut commands,
-        &mut images,
         assets.casing.clone(),
         origin,
         fastrand::f32() * std::f32::consts::TAU,
@@ -197,5 +310,47 @@ fn player_fire(
         0.5,
     );
 
-    shake.add(0.035);
+    shake.add(if weapon.kind == WeaponKind::RifleAutoAa12 {
+        0.075
+    } else {
+        0.035
+    });
+}
+
+fn triangular_spread(spread: f32, sample_a: f32, sample_b: f32) -> f32 {
+    (sample_a + sample_b - 1.0) * spread
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AA12_MAG_SIZE, G36_MAG_SIZE, Weapon, WeaponKind, triangular_spread};
+
+    #[test]
+    fn shot_spread_is_center_weighted_and_bounded() {
+        let spread = 0.05;
+        assert_eq!(triangular_spread(spread, 0.5, 0.5), 0.0);
+        assert_eq!(triangular_spread(spread, 0.0, 0.0), -spread);
+        assert_eq!(triangular_spread(spread, 1.0, 1.0), spread);
+    }
+
+    #[test]
+    fn switching_weapons_preserves_each_magazine() {
+        let mut weapon = Weapon::rifle_auto_g36();
+        assert_eq!(weapon.mag_size, G36_MAG_SIZE);
+        assert_eq!(weapon.mag, G36_MAG_SIZE);
+
+        weapon.mag = 11;
+        weapon.switch_to(WeaponKind::RifleAutoAa12);
+        assert_eq!(weapon.mag_size, AA12_MAG_SIZE);
+        assert_eq!(weapon.mag, AA12_MAG_SIZE);
+        assert_eq!(weapon.pellet_count, 10);
+        assert_eq!(weapon.range, 360.0);
+
+        weapon.mag = 3;
+        weapon.switch_to(WeaponKind::RifleAutoG36);
+        assert_eq!(weapon.mag, 11);
+
+        weapon.switch_to(WeaponKind::RifleAutoAa12);
+        assert_eq!(weapon.mag, 3);
+    }
 }

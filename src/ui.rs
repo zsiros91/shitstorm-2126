@@ -16,6 +16,7 @@ enum HudText {
     Health,
     Stamina,
     Ammo,
+    WeaponName,
     Hostiles,
     Kills,
     Hint,
@@ -35,12 +36,18 @@ enum VitalBar {
 #[derive(Component)]
 struct MagTick(usize);
 
+#[derive(Component)]
+struct HotbarSlot(u8);
+
 /// Thin reload progress strip under the magazine gauge.
 #[derive(Component)]
 struct ReloadBar;
 
 #[derive(Component)]
 struct Crosshair;
+
+#[derive(Component)]
+struct FpsText;
 
 #[derive(Component)]
 struct DamageFlash {
@@ -81,6 +88,10 @@ impl Plugin for UiPlugin {
             .add_systems(
                 Update,
                 game_over_input.run_if(in_state(GameState::GameOver)),
+            )
+            .add_systems(
+                Update,
+                update_fps_display.run_if(in_state(GameState::Playing)),
             );
     }
 }
@@ -203,7 +214,8 @@ fn spawn_menu(mut commands: Commands, assets: Res<GameAssets>) {
                 panel.spawn((
                     Text::new(
                         "WASD / ARROWS  MOVE       SHIFT  SPRINT\n\
-                         MOUSE  AIM + FIRE          R  RELOAD\n\
+                         MOUSE  AIM + FIRE          1/2 OR WHEEl  WEAPON\n\
+                         R  RELOAD                  CTRL+WHEEL  ZOOM\n\
                          ESC  PAUSE",
                     ),
                     ui_font(&assets, 17.0, false),
@@ -318,6 +330,22 @@ fn spawn_hud(mut commands: Commands, assets: Res<GameAssets>) {
                 },
                 HudText::Hostiles,
             ));
+            root.spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    right: Val::Px(16.0),
+                    top: Val::Px(198.0),
+                    ..default()
+                },
+                Text::new("FPS --"),
+                ui_font(&assets, 11.0, false),
+                TextColor(Color::srgb(0.65, 0.82, 0.78)),
+                TextShadow {
+                    offset: Vec2::new(1.0, 1.0),
+                    color: Color::srgba(0.0, 0.0, 0.0, 0.85),
+                },
+                FpsText,
+            ));
 
             // -------------------------------------------------------------
             // hotbar, bottom-left
@@ -353,14 +381,20 @@ fn spawn_hud(mut commands: Commands, assets: Res<GameAssets>) {
                             } else {
                                 Color::srgba(0.4, 0.45, 0.44, 0.75)
                             }),
+                            HotbarSlot(slot as u8),
                         ))
                         .with_children(|slot_node| {
-                            if selected {
+                            let icon = match slot {
+                                1 => Some(assets.rifle_auto_g36.clone()),
+                                2 => Some(assets.rifle_auto_aa12.clone()),
+                                _ => None,
+                            };
+                            if let Some(icon) = icon {
                                 slot_node.spawn((
-                                    ImageNode::new(assets.player_gun.clone()),
+                                    ImageNode::new(icon),
                                     Node {
                                         width: Val::Px(34.0),
-                                        height: Val::Px(14.0),
+                                        height: Val::Px(30.0),
                                         ..default()
                                     },
                                 ));
@@ -391,7 +425,9 @@ fn spawn_hud(mut commands: Commands, assets: Res<GameAssets>) {
                     bottom: Val::Px(70.0),
                     ..default()
                 },
-                Text::new("WASD MOVE   SHIFT SPRINT   LMB FIRE   R RELOAD   T TURRET   ESC PAUSE"),
+                Text::new(
+                    "WASD MOVE   SHIFT SPRINT   LMB FIRE   1/2 OR WHEEL WEAPON   R RELOAD   T TURRET",
+                ),
                 ui_font(&assets, 12.0, false),
                 TextColor(Color::srgba(0.66, 0.72, 0.7, 0.92)),
                 TextShadow {
@@ -441,9 +477,10 @@ fn spawn_hud(mut commands: Commands, assets: Res<GameAssets>) {
                         top: Val::Px(8.0),
                         ..default()
                     },
-                    Text::new("5.56  //  RIFLE"),
+                    Text::new("5.56 // G36"),
                     ui_font(&assets, 11.0, false),
                     TextColor(Color::srgba(0.66, 0.72, 0.7, 0.95)),
+                    HudText::WeaponName,
                 ));
                 panel.spawn((
                     Node {
@@ -453,7 +490,7 @@ fn spawn_hud(mut commands: Commands, assets: Res<GameAssets>) {
                         width: Val::Px(148.0),
                         ..default()
                     },
-                    Text::new("24/24"),
+                    Text::new("--/--"),
                     ui_font(&assets, 30.0, true),
                     TextColor(Color::srgb(0.95, 0.86, 0.6)),
                     TextShadow {
@@ -629,6 +666,7 @@ fn text_node(left: Val, top: Val) -> Node {
 
 #[allow(clippy::too_many_arguments)]
 fn update_hud(
+    assets: Res<GameAssets>,
     player: Query<(&Health, &Stamina, &Weapon), With<Player>>,
     enemies: Query<(), With<Enemy>>,
     stats: Res<RunStats>,
@@ -641,6 +679,7 @@ fn update_hud(
         Option<&ReloadBar>,
     )>,
     mut flashes: Query<&mut DamageFlash>,
+    mut hotbar_slots: Query<(&HotbarSlot, &mut ImageNode, &mut BorderColor)>,
     mut last_health: Local<f32>,
 ) {
     let Ok((health, stamina, weapon)) = player.single() else {
@@ -648,6 +687,11 @@ fn update_hud(
     };
 
     let mag = weapon.mag as usize;
+    let active_ticks = if weapon.mag_size > 0 {
+        mag * 24 / weapon.mag_size as usize
+    } else {
+        0
+    };
     for (mut node, mut color, vital, tick, reload) in &mut widgets {
         if let Some(kind) = vital {
             let fraction = match kind {
@@ -674,7 +718,7 @@ fn update_hud(
                 }
             });
         } else if let Some(tick) = tick {
-            *color = BackgroundColor(if tick.0 < mag {
+            *color = BackgroundColor(if tick.0 < active_ticks {
                 if weapon.reloading {
                     Color::srgb(0.55, 0.75, 0.8)
                 } else {
@@ -694,11 +738,26 @@ fn update_hud(
     }
 
     let hostiles = enemies.iter().count();
+    for (slot, mut image, mut border) in &mut hotbar_slots {
+        let selected = slot.0 == weapon.kind.slot();
+        image.image = if selected {
+            assets.ui_slot_hover.clone()
+        } else {
+            assets.ui_slot.clone()
+        };
+        *border = BorderColor::all(if selected {
+            Color::srgba(1.0, 0.82, 0.35, 0.95)
+        } else {
+            Color::srgba(0.4, 0.45, 0.44, 0.75)
+        });
+    }
+
     for (mut text, kind) in &mut texts {
         match kind {
             HudText::Health => text.0 = format!("{:.0}", health.current),
             HudText::Stamina => text.0 = format!("{:.0}", stamina.current),
             HudText::Ammo => text.0 = format!("{}/{}", weapon.mag, weapon.mag_size),
+            HudText::WeaponName => text.0 = weapon.kind.hud_label().to_string(),
             HudText::Hostiles => text.0 = format!("HOSTILES {}", hostiles),
             HudText::Kills => text.0 = format!("KILLS {}", stats.kills),
             HudText::Hint => {}
@@ -720,6 +779,26 @@ fn count_kills(mut kills: MessageReader<EnemyKilled>, mut stats: ResMut<RunStats
     for _ in kills.read() {
         stats.kills += 1;
     }
+}
+
+fn update_fps_display(
+    time: Res<Time<Real>>,
+    mut elapsed: Local<f32>,
+    mut frames: Local<u32>,
+    mut text: Query<&mut Text, With<FpsText>>,
+) {
+    *elapsed += time.delta_secs();
+    *frames += 1;
+    if *elapsed < 0.5 {
+        return;
+    }
+
+    let fps = *frames as f32 / *elapsed;
+    for mut text in &mut text {
+        text.0 = format!("FPS {:.0}", fps);
+    }
+    *elapsed = 0.0;
+    *frames = 0;
 }
 
 fn move_crosshair(

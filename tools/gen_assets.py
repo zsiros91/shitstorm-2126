@@ -1488,10 +1488,7 @@ def main():
     for i in (1, 2):
         names.append(decal_rubble(f"decal_rubble_{i}.png", 200 + i))
     for i in (1, 2):
-        names.append(decal_crack(f"decal_crack_{i}.png", 210 + i))
-    for i in (1, 2):
         names.append(decal_tire(f"decal_tire_{i}.png", 220 + i))
-    names.append(decal_scorch("decal_scorch.png", 230))
 
     # props --------------------------------------------------------------
     names.append(car_wreck("car_wreck_1.png", 301, RUST_2))
@@ -1504,15 +1501,12 @@ def main():
     names.append(table("table.png", 331))
     names.append(chair("chair.png", 332))
     names.append(shelf("shelf.png", 333))
-    names.append(counter("counter.png", 334))
     names.append(pole("pole.png", 340))
     names.append(wire("wire.png"))
     names.append(street_lamp("street_lamp.png", 341))
     names.append(traffic_light("traffic_light.png", 342))
     names.append(road_sign("road_sign.png", 343))
     names.append(gas_pump("gas_pump.png", 344))
-    names.append(dead_tree("dead_tree_1.png", 350))
-    names.append(dead_tree("dead_tree_2.png", 351))
     for i in (1, 2):
         names.append(yucca(f"yucca_{i}.png", 360 + i))
     names.append(yucca("palm.png", 370, palm=True))
@@ -1528,18 +1522,14 @@ def main():
     names.append(crate("crate_wood.png", 411, wood=True))
     for i in (1, 2):
         names.append(tire_pile(f"tire_pile_{i}.png", 420 + i))
-    for i in (1, 2):
-        names.append(debris_pile(f"debris_pile_{i}.png", 430 + i))
     names.append(barrier("barrier.png", 440))
     names.append(sandbags("sandbags.png", 441))
 
     # characters ---------------------------------------------------------
-    names += character_frames("player_body", draw_survivor)
-    names.append(gun_overlay("player_gun.png", LEATHER_1))
+    names.append(gun_overlay("rifle_auto_g36.png", LEATHER_1))
     names += character_frames("raider_body", draw_raider)
     names.append(gun_overlay("raider_gun.png", (86, 92, 96),
                              metal=(52, 52, 56), stock=(76, 62, 44)))
-    names += character_frames("infected_body", draw_infected)
 
     # fx -----------------------------------------------------------------
     names.append(bullet("bullet.png"))

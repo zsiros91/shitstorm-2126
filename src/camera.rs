@@ -89,13 +89,15 @@ fn adjusted_view_scale(current: f32, scroll_delta: f32) -> f32 {
 }
 
 fn camera_zoom(
+    keys: Res<ButtonInput<KeyCode>>,
     mut scroll: MessageReader<MouseWheel>,
     window: Single<Entity, With<PrimaryWindow>>,
     mut projections: Query<&mut Projection, (With<Camera2d>, Without<OffscreenRenderCamera>)>,
 ) {
+    let zoom_modifier = keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::ControlRight);
     let mut scroll_delta = 0.0;
     for event in scroll.read() {
-        if event.window != *window {
+        if !zoom_modifier || event.window != *window {
             continue;
         }
         scroll_delta += match event.unit {

@@ -7,6 +7,10 @@ use crate::enemy::Enemy;
 use crate::fx::{FadeOut, ScreenShake, spawn_blood, spawn_impact};
 use crate::player::Player;
 use crate::states::{GameSet, GameState, Paused, gameplay_active};
+use std::collections::HashMap;
+
+const PROJECTILE_GRID_CELL_SIZE: f32 = 64.0;
+pub const BULLET_SPRITE_SIZE: Vec2 = Vec2::new(20.0, 3.5);
 
 #[derive(Component, Clone, Copy, Debug)]
 pub struct Health {
@@ -77,6 +81,90 @@ pub struct Damage {
     pub amount: f32,
 }
 
+#[derive(Clone, Copy)]
+struct SpatialEntry {
+    entity: Option<Entity>,
+    position: Vec2,
+    collider: Collider,
+}
+
+#[derive(Default)]
+struct SpatialGrid {
+    cells: HashMap<IVec2, Vec<usize>>,
+    entries: Vec<SpatialEntry>,
+    max_extent: Vec2,
+}
+
+impl SpatialGrid {
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.max_extent = Vec2::ZERO;
+        for entries in self.cells.values_mut() {
+            entries.clear();
+        }
+    }
+
+    fn insert(&mut self, entity: Option<Entity>, position: Vec2, collider: Collider) {
+        let index = self.entries.len();
+        let extent = collider_half_extent(collider);
+        self.max_extent = self.max_extent.max(extent);
+        self.entries.push(SpatialEntry {
+            entity,
+            position,
+            collider,
+        });
+        self.cells
+            .entry(spatial_cell(position))
+            .or_default()
+            .push(index);
+    }
+
+    fn for_segment_candidates(
+        &self,
+        start: Vec2,
+        end: Vec2,
+        projectile_radius: f32,
+        mut visit: impl FnMut(&SpatialEntry),
+    ) {
+        let padding = self.max_extent + Vec2::splat(projectile_radius);
+        let min = start.min(end) - padding;
+        let max = start.max(end) + padding;
+        let min_cell = spatial_cell(min);
+        let max_cell = spatial_cell(max);
+
+        for y in min_cell.y..=max_cell.y {
+            for x in min_cell.x..=max_cell.x {
+                if let Some(indices) = self.cells.get(&IVec2::new(x, y)) {
+                    for &index in indices {
+                        visit(&self.entries[index]);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct ProjectileSpatialIndex {
+    obstacles: SpatialGrid,
+    enemies: SpatialGrid,
+    players: SpatialGrid,
+}
+
+fn spatial_cell(position: Vec2) -> IVec2 {
+    IVec2::new(
+        (position.x / PROJECTILE_GRID_CELL_SIZE).floor() as i32,
+        (position.y / PROJECTILE_GRID_CELL_SIZE).floor() as i32,
+    )
+}
+
+fn collider_half_extent(collider: Collider) -> Vec2 {
+    match collider {
+        Collider::Circle { radius } => Vec2::splat(radius),
+        Collider::Aabb { half } => half,
+    }
+}
+
 #[derive(Message, Debug)]
 pub struct EnemyKilled {
     pub position: Vec2,
@@ -119,64 +207,89 @@ pub fn bullet_collision(
         (&Transform, &StaticCollider),
         (Without<Enemy>, Without<Player>, Without<Bullet>),
     >,
+    mut spatial_index: Local<ProjectileSpatialIndex>,
     mut damage: MessageWriter<Damage>,
     mut shake: ResMut<ScreenShake>,
 ) {
     let dt = time.delta_secs();
+
+    spatial_index.obstacles.clear();
+    for (transform, collider) in &statics {
+        spatial_index
+            .obstacles
+            .insert(None, transform.translation.xy(), collider.0);
+    }
+    spatial_index.enemies.clear();
+    for (entity, transform, collider) in &enemies {
+        spatial_index
+            .enemies
+            .insert(Some(entity), transform.translation.xy(), *collider);
+    }
+    spatial_index.players.clear();
+    for (entity, transform, hurtbox) in &players {
+        spatial_index
+            .players
+            .insert(Some(entity), transform.translation.xy(), hurtbox.0);
+    }
 
     for (bullet_entity, bullet_tf, velocity, bullet) in &bullets {
         let start = bullet_tf.translation.xy();
         let end = start + velocity.0 * dt;
 
         let mut nearest_obstacle = None;
-        for (static_tf, static_collider) in &statics {
-            let hit_t = match static_collider.0 {
-                Collider::Circle { radius } => segment_circle_toi(
-                    start,
-                    end,
-                    static_tf.translation.xy(),
-                    radius + bullet.radius,
-                ),
-                Collider::Aabb { half } => segment_aabb_toi(
-                    start,
-                    end,
-                    static_tf.translation.xy(),
-                    half + Vec2::splat(bullet.radius),
-                ),
-            };
-            if let Some(hit_t) = hit_t {
-                if nearest_obstacle.map_or(true, |nearest| hit_t < nearest) {
-                    nearest_obstacle = Some(hit_t);
+        spatial_index
+            .obstacles
+            .for_segment_candidates(start, end, bullet.radius, |obstacle| {
+                let hit_t = match obstacle.collider {
+                    Collider::Circle { radius } => {
+                        segment_circle_toi(start, end, obstacle.position, radius + bullet.radius)
+                    }
+                    Collider::Aabb { half } => segment_aabb_toi(
+                        start,
+                        end,
+                        obstacle.position,
+                        half + Vec2::splat(bullet.radius),
+                    ),
+                };
+                if let Some(hit_t) = hit_t {
+                    if nearest_obstacle.map_or(true, |nearest| hit_t < nearest) {
+                        nearest_obstacle = Some(hit_t);
+                    }
                 }
-            }
-        }
+            });
 
         let mut nearest_target = None;
         if bullet.friendly {
-            for (target, target_tf, collider) in &enemies {
-                let radius = collider.radius() + bullet.radius;
-                if let Some(hit_t) =
-                    segment_circle_toi(start, end, target_tf.translation.xy(), radius)
-                {
-                    if nearest_target.map_or(true, |(nearest, _)| hit_t < nearest) {
-                        nearest_target = Some((hit_t, target));
+            spatial_index
+                .enemies
+                .for_segment_candidates(start, end, bullet.radius, |target| {
+                    let radius = target.collider.radius() + bullet.radius;
+                    if let Some(hit_t) = segment_circle_toi(start, end, target.position, radius) {
+                        if let Some(entity) = target.entity
+                            && nearest_target.map_or(true, |(nearest, _)| hit_t < nearest)
+                        {
+                            nearest_target = Some((hit_t, entity));
+                        }
                     }
-                }
-            }
+                });
         } else {
-            for (target, target_tf, hurtbox) in &players {
-                if let Some(hit_t) = segment_hurtbox_toi(
-                    start,
-                    end,
-                    target_tf.translation.xy(),
-                    *hurtbox,
-                    bullet.radius,
-                ) {
-                    if nearest_target.map_or(true, |(nearest, _)| hit_t < nearest) {
-                        nearest_target = Some((hit_t, target));
+            spatial_index
+                .players
+                .for_segment_candidates(start, end, bullet.radius, |target| {
+                    if let Some(hit_t) = segment_hurtbox_toi(
+                        start,
+                        end,
+                        target.position,
+                        Hurtbox(target.collider),
+                        bullet.radius,
+                    ) {
+                        if let Some(entity) = target.entity
+                            && nearest_target.map_or(true, |(nearest, _)| hit_t < nearest)
+                        {
+                            nearest_target = Some((hit_t, entity));
+                        }
                     }
-                }
-            }
+                });
         }
 
         if let Some((hit_t, target)) = nearest_target
@@ -233,6 +346,20 @@ mod tests {
         assert!(target_precedes_obstacle(0.2, Some(0.3)));
         assert!(target_precedes_obstacle(0.2, None));
         assert!(!target_precedes_obstacle(0.3, Some(0.3)));
+    }
+
+    #[test]
+    fn spatial_grid_finds_colliders_across_cell_boundaries_only_near_the_segment() {
+        let mut grid = SpatialGrid::default();
+        grid.insert(None, Vec2::new(67.0, 0.0), Collider::circle(5.0));
+        grid.insert(None, Vec2::new(200.0, 0.0), Collider::circle(5.0));
+
+        let mut candidates = Vec::new();
+        grid.for_segment_candidates(Vec2::new(58.0, 0.0), Vec2::new(63.0, 0.0), 1.0, |entry| {
+            candidates.push(entry.position)
+        });
+
+        assert_eq!(candidates, vec![Vec2::new(67.0, 0.0)]);
     }
 
     #[test]
@@ -376,14 +503,14 @@ fn spawn_hit_marker(commands: &mut Commands, assets: &crate::assets::GameAssets,
     commands.spawn((
         Sprite {
             image: assets.hit_marker.clone(),
-            custom_size: Some(Vec2::splat(13.0)),
-            color: Color::srgb(1.0, 0.92, 0.8),
+            custom_size: Some(Vec2::splat(18.0)),
+            color: Color::srgb(1.0, 0.12, 0.12),
             ..default()
         },
         Transform::from_xyz(position.x, position.y, Z_BRIGHT + 3.0),
         FadeOut {
-            timer: 0.12,
-            duration: 0.12,
+            timer: 0.28,
+            duration: 0.28,
         },
         DespawnOnExit(GameState::Playing),
     ));

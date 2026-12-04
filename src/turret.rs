@@ -1,13 +1,9 @@
-use bevy::camera::visibility::RenderLayers;
-use bevy::camera::{ClearColorConfig, RenderTarget};
 use bevy::prelude::*;
-use bevy::render::render_resource::TextureFormat;
 
 use crate::arena::{NavigationObstacle, Z_BRIGHT, y_sort};
 use crate::assets::GameAssets;
-use crate::camera::OffscreenRenderCamera;
 use crate::collision::{Collider, StaticCollider};
-use crate::combat::{Bullet, Health, HitFlash, Lifetime, Velocity};
+use crate::combat::{BULLET_SPRITE_SIZE, Bullet, Health, HitFlash, Lifetime, Velocity};
 use crate::enemy::Enemy;
 use crate::fx::{FadeOut, spawn_casing};
 use crate::healthbar::spawn_health_bar;
@@ -16,7 +12,7 @@ use crate::states::{GameSet, GameState, gameplay_active};
 use vleue_navigator::prelude::PrimitiveObstacle;
 
 const TURRET_SIZE: Vec2 = Vec2::splat(38.0);
-const TURRET_HEAD_RENDER_SIZE: u32 = 40;
+const TURRET_HEAD_SIZE: f32 = 40.0;
 const TURRET_COLLISION_RADIUS: f32 = 17.0;
 const TURRET_PLACEMENT_OFFSET: f32 = 40.0;
 const TURRET_MAX_AMMO: u32 = 1_000;
@@ -59,9 +55,6 @@ impl Turret {
 }
 
 #[derive(Component)]
-struct TurretHeadSource;
-
-#[derive(Component)]
 struct TurretHead;
 
 #[derive(Component)]
@@ -99,7 +92,6 @@ impl Plugin for TurretPlugin {
 fn place_turret(
     keys: Res<ButtonInput<KeyCode>>,
     mut commands: Commands,
-    mut images: ResMut<Assets<Image>>,
     assets: Res<GameAssets>,
     player: Query<(&Transform, &Aim), With<Player>>,
 ) {
@@ -112,7 +104,6 @@ fn place_turret(
     };
     spawn_turret(
         &mut commands,
-        &mut images,
         &assets,
         turret_position_next_to_player(player_transform.translation.xy(), aim.angle),
     );
@@ -122,18 +113,7 @@ fn turret_position_next_to_player(player_position: Vec2, aim_angle: f32) -> Vec2
     player_position + Vec2::from_angle(aim_angle) * TURRET_PLACEMENT_OFFSET
 }
 
-fn spawn_turret(
-    commands: &mut Commands,
-    images: &mut Assets<Image>,
-    assets: &GameAssets,
-    position: Vec2,
-) -> Entity {
-    let target = images.add(Image::new_target_texture(
-        TURRET_HEAD_RENDER_SIZE,
-        TURRET_HEAD_RENDER_SIZE,
-        TextureFormat::Rgba8UnormSrgb,
-        None,
-    ));
+fn spawn_turret(commands: &mut Commands, assets: &GameAssets, position: Vec2) -> Entity {
     let entity = commands
         .spawn((
             Sprite {
@@ -152,39 +132,16 @@ fn spawn_turret(
             DespawnOnExit(GameState::Playing),
         ))
         .id();
-    let render_layers = RenderLayers::from_layers(&[entity.index_u32() as usize + 2]);
     commands.entity(entity).with_children(|parent| {
+        // A world-space child sprite avoids allocating a render texture and camera per turret.
         parent.spawn((
             Sprite {
-                image: target.clone(),
-                custom_size: Some(Vec2::splat(TURRET_HEAD_RENDER_SIZE as f32)),
+                image: assets.turret_head.clone(),
+                custom_size: Some(Vec2::splat(TURRET_HEAD_SIZE)),
                 ..default()
             },
             Transform::from_xyz(0.0, 0.0, 0.5),
             TurretHead,
-        ));
-        parent.spawn((
-            Sprite::from_image(assets.turret_head.clone()),
-            Transform::IDENTITY,
-            TurretHeadSource,
-            render_layers.clone(),
-        ));
-        parent.spawn((
-            Camera2d,
-            Camera {
-                order: -1,
-                clear_color: ClearColorConfig::Custom(Color::srgba(0.0, 0.0, 0.0, 0.0)),
-                ..default()
-            },
-            RenderTarget::Image(target.into()),
-            Projection::Orthographic(OrthographicProjection {
-                scale: 1.0,
-                ..OrthographicProjection::default_2d()
-            }),
-            Transform::from_xyz(0.0, 0.0, 100.0),
-            Msaa::Off,
-            render_layers,
-            OffscreenRenderCamera,
         ));
     });
 
@@ -227,14 +184,20 @@ fn spawn_turret_ammo_bar(commands: &mut Commands, owner: Entity, position: Vec2)
 fn update_turrets(
     time: Res<Time>,
     assets: Res<GameAssets>,
-    mut images: ResMut<Assets<Image>>,
     mut commands: Commands,
-    enemies: Query<(Entity, &Transform), (With<Enemy>, Without<TurretHeadSource>)>,
-    mut turrets: Query<(Entity, &Transform, &mut Turret), (Without<TurretHead>, Without<Enemy>)>,
-    mut heads: Query<(&ChildOf, &mut Transform), (With<TurretHeadSource>, Without<Turret>)>,
+    enemies: Query<(Entity, &Transform), With<Enemy>>,
+    mut turrets: Query<(&Transform, &mut Turret), (Without<TurretHead>, Without<Enemy>)>,
+    mut heads: Query<
+        (&ChildOf, &mut Transform),
+        (With<TurretHead>, Without<Turret>, Without<Enemy>),
+    >,
 ) {
     let dt = time.delta_secs();
-    for (turret_entity, turret_transform, mut turret) in &mut turrets {
+    // Process each head with its parent turret directly, avoiding a head scan per turret.
+    for (parent, mut head_transform) in &mut heads {
+        let Ok((turret_transform, mut turret)) = turrets.get_mut(parent.parent()) else {
+            continue;
+        };
         turret.cooldown = (turret.cooldown - dt).max(0.0);
         let origin = turret_transform.translation.xy();
         let target = closest_target(
@@ -250,12 +213,6 @@ fn update_turrets(
 
         let delta = target_position - origin;
         let target_angle = delta.y.atan2(delta.x);
-        let Some((_, mut head_transform)) = heads
-            .iter_mut()
-            .find(|(parent, _)| parent.parent() == turret_entity)
-        else {
-            continue;
-        };
         let current_angle = head_transform.rotation.to_euler(EulerRot::XYZ).2;
         let angle = rotate_angle_towards(current_angle, target_angle, turret.turn_speed * dt);
         head_transform.rotation = Quat::from_rotation_z(angle);
@@ -269,7 +226,7 @@ fn update_turrets(
 
         turret.ammo -= 1;
         turret.cooldown = turret.fire_interval;
-        fire_turret(&mut commands, &mut images, &assets, origin, angle, &turret);
+        fire_turret(&mut commands, &assets, origin, angle, &turret);
     }
 }
 
@@ -298,7 +255,6 @@ fn closest_target(
 
 fn fire_turret(
     commands: &mut Commands,
-    images: &mut Assets<Image>,
     assets: &GameAssets,
     origin: Vec2,
     angle: f32,
@@ -309,7 +265,7 @@ fn fire_turret(
     commands.spawn((
         Sprite {
             image: assets.bullet.clone(),
-            custom_size: Some(Vec2::new(12.0, 5.0)),
+            custom_size: Some(BULLET_SPRITE_SIZE),
             color: Color::srgb(0.55, 0.9, 1.0),
             ..default()
         },
@@ -321,7 +277,8 @@ fn fire_turret(
             radius: 4.0,
             friendly: true,
         },
-        Lifetime(1.2),
+        // A round cannot reach a target beyond this turret's range.
+        Lifetime(turret.range / turret.bullet_speed),
         DespawnOnExit(GameState::Playing),
     ));
     commands.spawn((
@@ -344,7 +301,6 @@ fn fire_turret(
     let speed = 40.0 + fastrand::f32() * 45.0;
     spawn_casing(
         commands,
-        images,
         assets.casing.clone(),
         origin,
         fastrand::f32() * std::f32::consts::TAU,

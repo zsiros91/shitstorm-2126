@@ -15,7 +15,6 @@ pub const PLAYER_SPAWN: Vec2 = Vec2::new(-16.0, -204.0);
 
 // z layers ---------------------------------------------------------------
 pub const Z_DECAL: f32 = 0.5;
-pub const Z_SHADOW: f32 = 1.0;
 pub const Z_DARK: f32 = 100.0;
 pub const Z_BRIGHT: f32 = 150.0;
 pub const ACTOR_SORT_OFFSET: f32 = 18.0;
@@ -218,51 +217,6 @@ fn is_wall_cell(col: i32, row: i32) -> Option<&'static str> {
     None
 }
 
-fn spawn_shadow(commands: &mut Commands, assets: &GameAssets, position: Vec2, size: Vec2) {
-    commands.spawn((
-        Sprite {
-            image: assets.shadow.clone(),
-            custom_size: Some(size),
-            color: Color::srgba(1.0, 1.0, 1.0, 0.55),
-            ..default()
-        },
-        Transform::from_xyz(position.x + 4.0, position.y - 5.0, Z_SHADOW),
-        DespawnOnExit(GameState::Playing),
-    ));
-}
-
-#[allow(clippy::too_many_arguments)]
-fn spawn_prop(
-    commands: &mut Commands,
-    assets: &GameAssets,
-    image: Handle<Image>,
-    position: Vec2,
-    size: Vec2,
-    collider: Option<Collider>,
-    rotation: f32,
-    shadow: Vec2,
-) {
-    spawn_shadow(commands, assets, position, shadow);
-    let sort_extent_y = rotation.sin().abs() * size.x * 0.5 + rotation.cos().abs() * size.y * 0.5;
-    let mut entity = commands.spawn((
-        Sprite {
-            image,
-            custom_size: Some(size),
-            ..default()
-        },
-        Transform::from_xyz(position.x, position.y, y_sort(position.y - sort_extent_y))
-            .with_rotation(Quat::from_rotation_z(rotation)),
-        DespawnOnExit(GameState::Playing),
-    ));
-    if let Some(collider) = collider {
-        entity.insert((
-            StaticCollider(collider),
-            navigation_obstacle(collider),
-            NavigationObstacle,
-        ));
-    }
-}
-
 fn navigation_obstacle(collider: Collider) -> PrimitiveObstacle {
     match collider {
         Collider::Circle { radius } => PrimitiveObstacle::Circle(Circle::new(radius)),
@@ -407,106 +361,7 @@ fn spawn_arena(mut commands: Commands, assets: Res<GameAssets>) {
         }
     }
 
-    // -----------------------------------------------------------------
-    // lot props
-    // -----------------------------------------------------------------
-    // south-west lot: the squatter camp
     let p = |c: i32, r: i32| wp(c, r);
-    spawn_prop(
-        &mut commands,
-        &assets,
-        assets.debris_piles[0].clone(),
-        p(12, 5),
-        Vec2::new(34.0, 28.0),
-        Some(Collider::circle(12.0)),
-        0.0,
-        Vec2::new(38.0, 30.0),
-    );
-    spawn_prop(
-        &mut commands,
-        &assets,
-        assets.dead_trees[0].clone(),
-        p(3, 7),
-        Vec2::splat(46.0),
-        Some(Collider::circle(9.0)),
-        0.0,
-        Vec2::splat(34.0),
-    );
-    spawn_prop(
-        &mut commands,
-        &assets,
-        assets.dead_trees[1].clone(),
-        p(21, 13),
-        Vec2::splat(46.0),
-        Some(Collider::circle(9.0)),
-        0.0,
-        Vec2::splat(34.0),
-    );
-    // north-east lot: gas station
-    spawn_prop(
-        &mut commands,
-        &assets,
-        assets.debris_piles[1].clone(),
-        p(61, 41),
-        Vec2::new(34.0, 28.0),
-        Some(Collider::circle(12.0)),
-        0.0,
-        Vec2::new(38.0, 30.0),
-    );
-
-    // shop fittings inside the gas station
-    spawn_prop(
-        &mut commands,
-        &assets,
-        assets.counter.clone(),
-        p(49, 37),
-        Vec2::new(48.0, 16.0),
-        Some(Collider::aabb(Vec2::new(24.0, 8.0))),
-        0.0,
-        Vec2::new(52.0, 18.0),
-    );
-    // store fittings
-    spawn_prop(
-        &mut commands,
-        &assets,
-        assets.counter.clone(),
-        p(9, 32),
-        Vec2::new(48.0, 16.0),
-        Some(Collider::aabb(Vec2::new(24.0, 8.0))),
-        0.0,
-        Vec2::new(52.0, 18.0),
-    );
-    // south-east wasteland lot
-    spawn_prop(
-        &mut commands,
-        &assets,
-        assets.dead_trees[0].clone(),
-        p(60, 14),
-        Vec2::splat(46.0),
-        Some(Collider::circle(9.0)),
-        0.0,
-        Vec2::splat(34.0),
-    );
-    spawn_prop(
-        &mut commands,
-        &assets,
-        assets.debris_piles[0].clone(),
-        p(44, 4),
-        Vec2::new(34.0, 28.0),
-        Some(Collider::circle(12.0)),
-        0.0,
-        Vec2::new(38.0, 30.0),
-    );
-    spawn_prop(
-        &mut commands,
-        &assets,
-        assets.dead_trees[1].clone(),
-        p(25, 46),
-        Vec2::splat(46.0),
-        Some(Collider::circle(9.0)),
-        0.0,
-        Vec2::splat(34.0),
-    );
 
     // -----------------------------------------------------------------
     // scattered ground decals
@@ -569,16 +424,6 @@ fn spawn_arena(mut commands: Commands, assets: Res<GameAssets>) {
                     0.85,
                 );
             }
-            if is_road && h2 % 100 < 9 {
-                spawn_decal(
-                    &mut commands,
-                    assets.decal_crack[(h3 % 2) as usize].clone(),
-                    position,
-                    32.0,
-                    rotation,
-                    0.9,
-                );
-            }
             if is_road && h1 % 100 < 3 {
                 spawn_decal(
                     &mut commands,
@@ -615,22 +460,6 @@ fn spawn_arena(mut commands: Commands, assets: Res<GameAssets>) {
         p(33, 38),
         32.0,
         3.1,
-        0.9,
-    );
-    spawn_decal(
-        &mut commands,
-        assets.decal_scorch.clone(),
-        p(47, 19),
-        40.0,
-        0.4,
-        0.9,
-    );
-    spawn_decal(
-        &mut commands,
-        assets.decal_scorch.clone(),
-        p(9, 19),
-        40.0,
-        2.2,
         0.9,
     );
 }

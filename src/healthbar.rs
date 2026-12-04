@@ -1,7 +1,10 @@
 use bevy::prelude::*;
 
 use crate::combat::Health;
+use crate::player::Player;
 use crate::states::GameState;
+
+const HOSTILE_HEALTH_BAR_RADIUS: f32 = 220.0;
 
 #[derive(Component)]
 pub struct HealthBar {
@@ -66,9 +69,24 @@ impl Plugin for HealthBarPlugin {
 fn update_health_bars(
     mut commands: Commands,
     owners: Query<(&Transform, &Health), Without<HealthBar>>,
-    mut bars: Query<(Entity, &HealthBar, &mut Transform, &mut Sprite), With<HealthBar>>,
+    player: Query<&Transform, (With<Player>, Without<HealthBar>)>,
+    mut bars: Query<
+        (
+            Entity,
+            &HealthBar,
+            &mut Transform,
+            &mut Sprite,
+            &mut Visibility,
+        ),
+        With<HealthBar>,
+    >,
 ) {
-    for (entity, bar, mut transform, mut sprite) in &mut bars {
+    let player_position = player
+        .single()
+        .ok()
+        .map(|transform| transform.translation.xy());
+
+    for (entity, bar, mut transform, mut sprite, mut visibility) in &mut bars {
         let Ok((owner_transform, health)) = owners.get(bar.owner) else {
             commands.entity(entity).despawn();
             continue;
@@ -76,6 +94,13 @@ fn update_health_bars(
 
         let fraction = health.fraction();
         let position = owner_transform.translation.xy();
+        let player_distance =
+            player_position.map(|player_position| player_position.distance(position));
+        *visibility = if should_show_health_bar(bar.hostile, health, player_distance) {
+            Visibility::Visible
+        } else {
+            Visibility::Hidden
+        };
         transform.translation.x = position.x;
         transform.translation.y = position.y + bar.offset_y;
         transform.translation.z = if bar.fill { 152.0 } else { 151.0 };
@@ -106,11 +131,28 @@ fn update_health_bars(
     }
 }
 
+fn should_show_health_bar(hostile: bool, health: &Health, player_distance: Option<f32>) -> bool {
+    !hostile
+        || health.current < health.max
+        || player_distance.is_some_and(|distance| distance <= HOSTILE_HEALTH_BAR_RADIUS)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{HealthBar, spawn_health_bar};
+    use super::{HealthBar, HealthBarPlugin, should_show_health_bar, spawn_health_bar};
     use crate::combat::Health;
+    use crate::player::Player;
     use bevy::prelude::*;
+
+    #[test]
+    fn health_bar_plugin_initializes_without_query_conflicts() {
+        let mut app = App::new();
+        app.add_plugins(HealthBarPlugin);
+        app.world_mut()
+            .spawn((Transform::default(), Player, Health::new(100.0)));
+
+        app.update();
+    }
 
     #[test]
     fn health_bars_spawn_at_the_owner_position() {
@@ -139,5 +181,36 @@ mod tests {
                 .iter()
                 .all(|position| *position == Vec2::new(120.0, -45.0))
         );
+    }
+
+    #[test]
+    fn hostile_health_bar_shows_when_damaged_or_nearby() {
+        assert!(!should_show_health_bar(
+            true,
+            &Health::new(100.0),
+            Some(250.0)
+        ));
+        assert!(should_show_health_bar(
+            true,
+            &Health {
+                current: 99.0,
+                max: 100.0,
+            },
+            Some(250.0)
+        ));
+        assert!(should_show_health_bar(
+            true,
+            &Health::new(100.0),
+            Some(220.0)
+        ));
+    }
+
+    #[test]
+    fn friendly_health_bars_remain_visible() {
+        assert!(should_show_health_bar(
+            false,
+            &Health::new(100.0),
+            Some(500.0)
+        ));
     }
 }

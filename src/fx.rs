@@ -10,7 +10,6 @@ use crate::combat::EnemyKilled;
 use crate::states::{GameSet, GameState, gameplay_active};
 
 const TRACER_RENDER_SIZE: u32 = 64;
-const CASING_RENDER_SIZE: u32 = 8;
 
 #[derive(Resource, Default)]
 pub struct ScreenShake {
@@ -225,69 +224,31 @@ pub fn spawn_tracer(
 
 pub fn spawn_casing(
     commands: &mut Commands,
-    images: &mut Assets<Image>,
     casing: Handle<Image>,
     position: Vec2,
     rotation: f32,
     velocity: Vec2,
     life: f32,
 ) {
-    let target = images.add(Image::new_target_texture(
-        CASING_RENDER_SIZE,
-        CASING_RENDER_SIZE,
-        TextureFormat::Rgba8UnormSrgb,
-        None,
+    // Casings are frequent effects; draw them directly instead of creating a camera per shot.
+    commands.spawn((
+        Sprite {
+            image: casing,
+            custom_size: Some(Vec2::new(5.0, 3.0)),
+            ..default()
+        },
+        Transform::from_xyz(position.x, position.y, Z_BRIGHT)
+            .with_rotation(Quat::from_rotation_z(rotation)),
+        Particle {
+            velocity,
+            drag: 4.0,
+        },
+        FadeOut {
+            timer: life,
+            duration: life,
+        },
+        DespawnOnExit(GameState::Playing),
     ));
-
-    let casing_entity = commands
-        .spawn((
-            Sprite {
-                image: target.clone(),
-                custom_size: Some(Vec2::splat(CASING_RENDER_SIZE as f32)),
-                ..default()
-            },
-            Transform::from_xyz(position.x, position.y, Z_BRIGHT),
-            Particle {
-                velocity,
-                drag: 4.0,
-            },
-            FadeOut {
-                timer: life,
-                duration: life,
-            },
-            DespawnOnExit(GameState::Playing),
-        ))
-        .id();
-
-    let render_layer = RenderLayers::from_layers(&[casing_entity.index_u32() as usize + 2]);
-    commands.entity(casing_entity).with_children(|parent| {
-        parent.spawn((
-            Sprite {
-                image: casing,
-                custom_size: Some(Vec2::new(5.0, 3.0)),
-                ..default()
-            },
-            Transform::from_xyz(0.0, 0.0, 0.1).with_rotation(Quat::from_rotation_z(rotation)),
-            render_layer.clone(),
-        ));
-        parent.spawn((
-            Camera2d,
-            Camera {
-                order: -1,
-                clear_color: ClearColorConfig::Custom(Color::srgba(0.0, 0.0, 0.0, 0.0)),
-                ..default()
-            },
-            RenderTarget::Image(target.into()),
-            Projection::Orthographic(OrthographicProjection {
-                scale: 1.0,
-                ..OrthographicProjection::default_2d()
-            }),
-            Transform::from_xyz(0.0, 0.0, 100.0),
-            Msaa::Off,
-            render_layer,
-            OffscreenRenderCamera,
-        ));
-    });
 }
 
 fn enemy_death_fx(

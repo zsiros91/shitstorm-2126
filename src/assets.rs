@@ -30,23 +30,20 @@ pub struct GameAssets {
     pub decal_oil: Handle<Image>,
     pub decal_blood: [Handle<Image>; 2],
     pub decal_rubble: [Handle<Image>; 2],
-    pub decal_crack: [Handle<Image>; 2],
-    pub decal_scorch: Handle<Image>,
 
     // props ------------------------------------------------------------
-    pub counter: Handle<Image>,
-    pub dead_trees: [Handle<Image>; 2],
-    pub debris_piles: [Handle<Image>; 2],
     pub turret: Handle<Image>,
     pub turret_head: Handle<Image>,
 
     // characters -------------------------------------------------------
     pub player_body_sheet: Handle<Image>,
     pub player_body_atlas: Handle<TextureAtlasLayout>,
-    pub player_gun: Handle<Image>,
+    pub rifle_auto_g36: Handle<Image>,
+    pub rifle_auto_aa12: Handle<Image>,
     pub raider_body: [[Handle<Image>; 2]; 4],
     pub raider_gun: Handle<Image>,
-    pub infected_body: [[Handle<Image>; 2]; 4],
+    pub monster_body_sheet: Handle<Image>,
+    pub monster_body_atlas: Handle<TextureAtlasLayout>,
 
     // fx ---------------------------------------------------------------
     pub bullet: Handle<Image>,
@@ -55,7 +52,6 @@ pub struct GameAssets {
     pub casing: Handle<Image>,
     pub dust_puff: Handle<Image>,
     pub spark: Handle<Image>,
-    pub shadow: Handle<Image>,
     pub shadow_small: Handle<Image>,
     pub blood_splat: Handle<Image>,
     pub crosshair: Handle<Image>,
@@ -83,6 +79,16 @@ impl FromWorld for GameAssets {
                     UVec2::splat(32),
                     4,
                     2,
+                    None,
+                    None,
+                ));
+        let monster_body_atlas =
+            world
+                .resource_mut::<Assets<TextureAtlasLayout>>()
+                .add(TextureAtlasLayout::from_grid(
+                    UVec2::splat(32),
+                    14,
+                    3,
                     None,
                     None,
                 ));
@@ -168,27 +174,14 @@ impl FromWorld for GameAssets {
                 load("sprites/decal_rubble_1.png"),
                 load("sprites/decal_rubble_2.png"),
             ],
-            decal_crack: [
-                load("sprites/decal_crack_1.png"),
-                load("sprites/decal_crack_2.png"),
-            ],
-            decal_scorch: load("sprites/decal_scorch.png"),
 
-            counter: load("sprites/counter.png"),
-            dead_trees: [
-                load("sprites/dead_tree_1.png"),
-                load("sprites/dead_tree_2.png"),
-            ],
-            debris_piles: [
-                load("sprites/debris_pile_1.png"),
-                load("sprites/debris_pile_2.png"),
-            ],
             turret: load("sprites/turret.png"),
             turret_head: load("sprites/turret_head.png"),
 
             player_body_sheet: load("sprites/player_body_sprite_sheet.png"),
             player_body_atlas,
-            player_gun: load("sprites/player_gun.png"),
+            rifle_auto_g36: load("sprites/rifle_auto_g36.png"),
+            rifle_auto_aa12: load("sprites/rifle_auto_aa12.png"),
             raider_body: [
                 [
                     load("sprites/raider_body_0_0.png"),
@@ -208,24 +201,8 @@ impl FromWorld for GameAssets {
                 ],
             ],
             raider_gun: load("sprites/raider_gun.png"),
-            infected_body: [
-                [
-                    load("sprites/infected_body_0_0.png"),
-                    load("sprites/infected_body_0_1.png"),
-                ],
-                [
-                    load("sprites/infected_body_1_0.png"),
-                    load("sprites/infected_body_1_1.png"),
-                ],
-                [
-                    load("sprites/infected_body_2_0.png"),
-                    load("sprites/infected_body_2_1.png"),
-                ],
-                [
-                    load("sprites/infected_body_3_0.png"),
-                    load("sprites/infected_body_3_1.png"),
-                ],
-            ],
+            monster_body_sheet: load("sprites/monster_body_sprite_sheet.png"),
+            monster_body_atlas,
 
             bullet: load("sprites/bullet.png"),
             tracer: load("sprites/tracer.png"),
@@ -233,7 +210,6 @@ impl FromWorld for GameAssets {
             casing: load("sprites/casing.png"),
             dust_puff: load("sprites/dust_puff.png"),
             spark: load("sprites/spark.png"),
-            shadow: load("sprites/shadow.png"),
             shadow_small: load("sprites/shadow_small.png"),
             blood_splat: load("sprites/blood_splat.png"),
             crosshair: load("sprites/crosshair.png"),
