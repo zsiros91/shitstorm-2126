@@ -1,4 +1,3 @@
-use bevy::input::mouse::MouseWheel;
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 
@@ -114,7 +113,7 @@ impl Weapon {
                 self.fire_interval = 0.3;
                 self.mag_size = AA12_MAG_SIZE;
                 self.reload_time = 1.8;
-                self.spread = 0.28;
+                self.spread = 0.14;
                 self.pellet_count = 10;
                 self.range = 360.0;
                 self.mag = self.aa12_mag;
@@ -153,29 +152,15 @@ impl Plugin for WeaponPlugin {
     }
 }
 
-fn switch_weapon(
-    keys: Res<ButtonInput<KeyCode>>,
-    mut scroll: MessageReader<MouseWheel>,
-    window: Single<Entity, With<PrimaryWindow>>,
-    mut player: Query<&mut Weapon, With<Player>>,
-) {
+fn switch_weapon(keys: Res<ButtonInput<KeyCode>>, mut player: Query<&mut Weapon, With<Player>>) {
     let Ok(mut weapon) = player.single_mut() else {
         return;
     };
 
-    let mut scrolled = false;
-    for event in scroll.read() {
-        scrolled |= event.window == *window && event.y != 0.0;
-    }
     let selected = if keys.just_pressed(KeyCode::Digit1) {
         Some(WeaponKind::RifleAutoG36)
     } else if keys.just_pressed(KeyCode::Digit2) {
         Some(WeaponKind::RifleAutoAa12)
-    } else if scrolled {
-        Some(match weapon.kind {
-            WeaponKind::RifleAutoG36 => WeaponKind::RifleAutoAa12,
-            WeaponKind::RifleAutoAa12 => WeaponKind::RifleAutoG36,
-        })
     } else {
         None
     };
@@ -246,7 +231,7 @@ fn player_fire(
     let muzzle = origin + aim_direction * weapon.muzzle_offset;
 
     for _ in 0..weapon.pellet_count {
-        let spread = triangular_spread(weapon.spread, fastrand::f32(), fastrand::f32());
+        let spread = shot_spread(weapon.kind, weapon.spread, fastrand::f32(), fastrand::f32());
         let angle = aim.angle + spread;
         let direction = Vec2::from_angle(angle);
         let pellet_muzzle = origin + direction * weapon.muzzle_offset;
@@ -269,18 +254,18 @@ fn player_fire(
             Lifetime(weapon.range / weapon.bullet_speed),
             DespawnOnExit(GameState::Playing),
         ));
-
-        spawn_tracer(
-            &mut commands,
-            &mut images,
-            &assets,
-            pellet_muzzle,
-            pellet_muzzle + direction * 46.0,
-            Color::srgba(1.0, 0.9, 0.6, 0.7),
-            2.0,
-            0.05,
-        );
     }
+
+    spawn_tracer(
+        &mut commands,
+        &mut images,
+        &assets,
+        muzzle,
+        muzzle + aim_direction * 46.0,
+        Color::srgba(1.0, 0.9, 0.6, 0.7),
+        2.0,
+        0.05,
+    );
 
     // muzzle flash sprite
     commands.spawn((
@@ -321,9 +306,16 @@ fn triangular_spread(spread: f32, sample_a: f32, sample_b: f32) -> f32 {
     (sample_a + sample_b - 1.0) * spread
 }
 
+fn shot_spread(kind: WeaponKind, spread: f32, sample_a: f32, sample_b: f32) -> f32 {
+    match kind {
+        WeaponKind::RifleAutoG36 => triangular_spread(spread, sample_a, sample_b),
+        WeaponKind::RifleAutoAa12 => (sample_a * 2.0 - 1.0) * spread,
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{AA12_MAG_SIZE, G36_MAG_SIZE, Weapon, WeaponKind, triangular_spread};
+    use super::{AA12_MAG_SIZE, G36_MAG_SIZE, Weapon, WeaponKind, shot_spread, triangular_spread};
 
     #[test]
     fn shot_spread_is_center_weighted_and_bounded() {
@@ -331,6 +323,27 @@ mod tests {
         assert_eq!(triangular_spread(spread, 0.5, 0.5), 0.0);
         assert_eq!(triangular_spread(spread, 0.0, 0.0), -spread);
         assert_eq!(triangular_spread(spread, 1.0, 1.0), spread);
+    }
+
+    #[test]
+    fn shotgun_spread_is_uniform_across_its_wider_cone() {
+        let spread = 0.42;
+        assert_eq!(
+            shot_spread(WeaponKind::RifleAutoAa12, spread, 0.0, 0.5),
+            -spread
+        );
+        assert_eq!(
+            shot_spread(WeaponKind::RifleAutoAa12, spread, 0.5, 0.5),
+            0.0
+        );
+        assert_eq!(
+            shot_spread(WeaponKind::RifleAutoAa12, spread, 1.0, 0.5),
+            spread
+        );
+        assert_eq!(
+            shot_spread(WeaponKind::RifleAutoG36, spread, 0.0, 0.0),
+            -spread
+        );
     }
 
     #[test]

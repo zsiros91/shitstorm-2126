@@ -83,15 +83,32 @@ pub fn spawn_burst(
 }
 
 pub fn spawn_impact(commands: &mut Commands, assets: &GameAssets, position: Vec2) {
-    spawn_burst(
-        commands,
-        assets,
-        position,
-        Color::srgb(1.0, 0.82, 0.35),
-        4,
-        160.0,
-        4.0,
-    );
+    for _ in 0..5 {
+        let direction = Vec2::from_angle(fastrand::f32() * std::f32::consts::TAU);
+        let speed = 90.0 + fastrand::f32() * 150.0;
+        let lifetime = 0.12 + fastrand::f32() * 0.33;
+        let offset = Vec2::new((fastrand::f32() - 0.5) * 7.0, (fastrand::f32() - 0.5) * 7.0);
+        let size = 2.0 + fastrand::f32() * 4.0;
+
+        commands.spawn((
+            Sprite {
+                image: assets.spark.clone(),
+                custom_size: Some(Vec2::splat(size)),
+                color: Color::srgb(1.0, 0.82, 0.35),
+                ..default()
+            },
+            Transform::from_xyz(position.x + offset.x, position.y + offset.y, Z_BRIGHT),
+            Particle {
+                velocity: direction * speed,
+                drag: 5.0,
+            },
+            FadeOut {
+                timer: lifetime,
+                duration: lifetime,
+            },
+            DespawnOnExit(GameState::Playing),
+        ));
+    }
 }
 
 /// Red droplets + a lingering ground pool.

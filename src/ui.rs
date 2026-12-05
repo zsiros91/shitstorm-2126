@@ -214,7 +214,7 @@ fn spawn_menu(mut commands: Commands, assets: Res<GameAssets>) {
                 panel.spawn((
                     Text::new(
                         "WASD / ARROWS  MOVE       SHIFT  SPRINT\n\
-                         MOUSE  AIM + FIRE          1/2 OR WHEEl  WEAPON\n\
+                         MOUSE  AIM + FIRE          1/2  SWITCH WEAPON\n\
                          R  RELOAD                  CTRL+WHEEL  ZOOM\n\
                          ESC  PAUSE",
                     ),
@@ -426,7 +426,7 @@ fn spawn_hud(mut commands: Commands, assets: Res<GameAssets>) {
                     ..default()
                 },
                 Text::new(
-                    "WASD MOVE   SHIFT SPRINT   LMB FIRE   1/2 OR WHEEL WEAPON   R RELOAD   T TURRET",
+                    "WASD MOVE   SHIFT SPRINT   LMB FIRE   1/2 SWITCH WEAPON   R RELOAD   T TURRET",
                 ),
                 ui_font(&assets, 12.0, false),
                 TextColor(Color::srgba(0.66, 0.72, 0.7, 0.92)),
