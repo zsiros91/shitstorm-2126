@@ -1,7 +1,4 @@
-use bevy::camera::visibility::RenderLayers;
-use bevy::camera::{ClearColorConfig, RenderTarget};
 use bevy::prelude::*;
-use bevy::render::render_resource::TextureFormat;
 use bevy::window::PrimaryWindow;
 
 use crate::arena::{PLAYER_SPAWN, y_sort};
@@ -16,8 +13,7 @@ use crate::weapon::Weapon;
 const PLAYER_BODY_RADIUS: f32 = 5.0;
 const PLAYER_HURTBOX_HALF_SIZE: Vec2 = Vec2::new(5.0, 9.0);
 const PLAYER_SIZE: Vec2 = Vec2::new(32.0, 32.0);
-const GUN_RENDER_SIZE: u32 = 40;
-const GUN_RENDER_LAYER: usize = 1;
+pub const PLAYER_GUN_HEIGHT_OFFSET: f32 = 5.0;
 const WALK_SPEED: f32 = 112.0;
 const SPRINT_SPEED: f32 = 178.0;
 const STAMINA_MAX: f32 = 100.0;
@@ -102,18 +98,11 @@ pub struct MoveVelocity(pub Vec2);
 #[derive(Component)]
 pub struct PlayerGun;
 
-#[derive(Component)]
-struct GunRenderSource;
-
-#[derive(Resource)]
-struct GunRenderTarget(Handle<Image>);
-
 pub struct PlayerPlugin;
 
 impl Plugin for PlayerPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, setup_gun_render_target)
-            .add_systems(OnEnter(GameState::Playing), spawn_player)
+        app.add_systems(OnEnter(GameState::Playing), spawn_player)
             .add_systems(
                 Update,
                 (player_input, player_move, player_aim_visual)
@@ -124,50 +113,7 @@ impl Plugin for PlayerPlugin {
     }
 }
 
-fn setup_gun_render_target(
-    mut commands: Commands,
-    mut images: ResMut<Assets<Image>>,
-    assets: Res<GameAssets>,
-) {
-    let target = images.add(Image::new_target_texture(
-        GUN_RENDER_SIZE,
-        GUN_RENDER_SIZE,
-        TextureFormat::Rgba8UnormSrgb,
-        None,
-    ));
-    commands.insert_resource(GunRenderTarget(target.clone()));
-
-    commands.spawn((
-        Sprite::from_image(assets.rifle_auto_g36.clone()),
-        Transform::from_xyz(0.0, 0.0, 0.0),
-        GunRenderSource,
-        RenderLayers::layer(GUN_RENDER_LAYER),
-    ));
-
-    commands.spawn((
-        Camera2d,
-        Camera {
-            order: -1,
-            clear_color: ClearColorConfig::Custom(Color::srgba(0.0, 0.0, 0.0, 0.0)),
-            ..default()
-        },
-        RenderTarget::Image(target.into()),
-        Projection::Orthographic(OrthographicProjection {
-            scale: 1.0,
-            ..OrthographicProjection::default_2d()
-        }),
-        Transform::from_xyz(0.0, 0.0, 100.0),
-        Msaa::Off,
-        RenderLayers::layer(GUN_RENDER_LAYER),
-        OffscreenRenderCamera,
-    ));
-}
-
-fn spawn_player(
-    mut commands: Commands,
-    assets: Res<GameAssets>,
-    gun_render_target: Res<GunRenderTarget>,
-) {
+fn spawn_player(mut commands: Commands, assets: Res<GameAssets>) {
     let position = PLAYER_SPAWN;
     commands
         .spawn((
@@ -209,11 +155,7 @@ fn spawn_player(
                 Transform::from_xyz(2.0, -PLAYER_SIZE.y * 0.5 + 2.0, -1.4),
             ));
             parent.spawn((
-                Sprite {
-                    image: gun_render_target.0.clone(),
-                    custom_size: Some(Vec2::splat(GUN_RENDER_SIZE as f32)),
-                    ..default()
-                },
+                Sprite::from_image(assets.rifle_auto_g36.clone()),
                 Transform::from_xyz(7.0, 0.0, 0.2),
                 PlayerGun,
             ));
@@ -371,11 +313,7 @@ fn player_move(
 fn player_aim_visual(
     assets: Res<GameAssets>,
     mut player: Query<(&WalkAnim, &mut Sprite, &Aim, &Weapon), With<Player>>,
-    mut guns: Query<&mut Transform, (With<PlayerGun>, Without<GunRenderSource>, Without<Player>)>,
-    mut gun_source: Query<
-        (&mut Sprite, &mut Transform),
-        (With<GunRenderSource>, Without<PlayerGun>, Without<Player>),
-    >,
+    mut guns: Query<(&mut Sprite, &mut Transform), (With<PlayerGun>, Without<Player>)>,
 ) {
     let Ok((walk, mut sprite, aim, weapon)) = player.single_mut() else {
         return;
@@ -385,44 +323,21 @@ fn player_aim_visual(
     set_player_atlas_frame(&mut sprite, walk);
     sprite.flip_x = looking_left;
 
-    if let Ok(mut gun) = guns.single_mut() {
-        gun.translation.x = (aim.angle.cos() * 7.0).round();
-        gun.translation.y = (aim.angle.sin() * 7.0).round();
-        gun.translation.z = 0.2;
-        gun.rotation = Quat::IDENTITY;
-    }
-
-    if let Ok((mut source_sprite, mut source_transform)) = gun_source.single_mut() {
-        source_sprite.image = match weapon.kind {
+    if let Ok((mut gun_sprite, mut gun)) = guns.single_mut() {
+        gun_sprite.image = match weapon.kind {
             crate::weapon::WeaponKind::RifleAutoG36 => assets.rifle_auto_g36.clone(),
             crate::weapon::WeaponKind::RifleAutoAa12 => assets.rifle_auto_aa12.clone(),
+            crate::weapon::WeaponKind::SmgKrissVector => assets.smg_kriss_vector.clone(),
         };
-        source_sprite.flip_x = looking_left;
-        let render_angle = if looking_left {
-            aim.angle + std::f32::consts::PI
-        } else {
-            aim.angle
-        };
-        source_transform.rotation = Quat::from_rotation_z(render_angle);
+        gun_sprite.flip_x = false;
+        gun_sprite.flip_y = looking_left;
+        gun.translation.x = (aim.angle.cos() * 7.0).round();
+        gun.translation.y = (aim.angle.sin() * 7.0).round() + PLAYER_GUN_HEIGHT_OFFSET;
+        gun.translation.z = 0.2;
+        gun.rotation = Quat::from_rotation_z(aim.angle);
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{WalkAnim, player_atlas_index};
-
-    #[test]
-    fn player_animation_frames_match_the_sheet_rows() {
-        let mut animation = WalkAnim::default();
-        assert_eq!(player_atlas_index(&animation), 0);
-
-        animation.frame = 1;
-        assert_eq!(player_atlas_index(&animation), 1);
-
-        animation.moving = true;
-        for frame in 0..4 {
-            animation.frame = frame;
-            assert_eq!(player_atlas_index(&animation), frame + 4);
-        }
-    }
-}
+#[path = "../tests/unit/player.rs"]
+mod tests;

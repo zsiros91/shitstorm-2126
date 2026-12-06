@@ -6,7 +6,7 @@ use bevy::render::render_resource::TextureFormat;
 use crate::arena::{Z_BRIGHT, Z_DECAL};
 use crate::assets::GameAssets;
 use crate::camera::OffscreenRenderCamera;
-use crate::combat::EnemyKilled;
+use crate::combat::{BlastDetonated, EnemyKilled};
 use crate::states::{GameSet, GameState, gameplay_active};
 
 const TRACER_RENDER_SIZE: u32 = 64;
@@ -34,13 +34,81 @@ pub struct FadeOut {
     pub duration: f32,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum BlastPhase {
+    #[default]
+    Manifest,
+    Moving,
+    Exploding,
+}
+
+#[derive(Component, Default)]
+pub(crate) struct BlastAnimation {
+    phase: BlastPhase,
+    elapsed: f32,
+    frame: usize,
+}
+
+impl BlastAnimation {
+    const FRAME_STEP: f32 = 0.09;
+    const MANIFEST_FRAME_COUNT: usize = 2;
+    const MOVE_FRAME_COUNT: usize = 4;
+    const EXPLOSION_FRAME_COUNT: usize = 4;
+
+    fn explode(&mut self) {
+        self.phase = BlastPhase::Exploding;
+        self.elapsed = 0.0;
+        self.frame = 0;
+    }
+
+    fn atlas_index(&self) -> usize {
+        match self.phase {
+            BlastPhase::Manifest => self.frame,
+            BlastPhase::Moving => Self::MANIFEST_FRAME_COUNT * 2 + self.frame,
+            BlastPhase::Exploding => {
+                Self::MANIFEST_FRAME_COUNT * 2 + Self::MOVE_FRAME_COUNT + self.frame
+            }
+        }
+    }
+
+    fn advance(&mut self, dt: f32) -> bool {
+        self.elapsed += dt;
+        while self.elapsed >= Self::FRAME_STEP {
+            self.elapsed -= Self::FRAME_STEP;
+            match self.phase {
+                BlastPhase::Manifest if self.frame + 1 < Self::MANIFEST_FRAME_COUNT => {
+                    self.frame += 1;
+                }
+                BlastPhase::Manifest => {
+                    self.phase = BlastPhase::Moving;
+                    self.frame = 0;
+                }
+                BlastPhase::Moving => {
+                    self.frame = (self.frame + 1) % Self::MOVE_FRAME_COUNT;
+                }
+                BlastPhase::Exploding if self.frame + 1 < Self::EXPLOSION_FRAME_COUNT => {
+                    self.frame += 1;
+                }
+                BlastPhase::Exploding => return true,
+            }
+        }
+        false
+    }
+}
+
 pub struct FxPlugin;
 
 impl Plugin for FxPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<ScreenShake>().add_systems(
             Update,
-            (enemy_death_fx, update_particles, fade_effects)
+            (
+                enemy_death_fx,
+                update_particles,
+                fade_effects,
+                apply_blast_detonations,
+                animate_blasts,
+            )
                 .chain()
                 .in_set(GameSet::Effects)
                 .run_if(gameplay_active),
@@ -312,3 +380,34 @@ fn fade_effects(
         }
     }
 }
+
+fn apply_blast_detonations(
+    mut detonations: MessageReader<BlastDetonated>,
+    mut blasts: Query<(&mut BlastAnimation, &mut Transform)>,
+) {
+    for detonation in detonations.read() {
+        if let Ok((mut animation, mut transform)) = blasts.get_mut(detonation.entity) {
+            animation.explode();
+            transform.translation.x = detonation.position.x;
+            transform.translation.y = detonation.position.y;
+        }
+    }
+}
+
+fn animate_blasts(
+    time: Res<Time>,
+    mut commands: Commands,
+    mut blasts: Query<(Entity, &mut BlastAnimation, &mut Sprite)>,
+) {
+    for (entity, mut animation, mut sprite) in &mut blasts {
+        if animation.advance(time.delta_secs()) {
+            commands.entity(entity).despawn();
+        } else if let Some(atlas) = &mut sprite.texture_atlas {
+            atlas.index = animation.atlas_index();
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "../tests/unit/fx.rs"]
+mod tests;

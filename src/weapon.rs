@@ -5,17 +5,19 @@ use crate::arena::Z_BRIGHT;
 use crate::assets::GameAssets;
 use crate::combat::{BULLET_SPRITE_SIZE, Bullet, Lifetime, Velocity};
 use crate::fx::{FadeOut, ScreenShake, spawn_casing, spawn_tracer};
-use crate::player::{Aim, Player};
+use crate::player::{Aim, PLAYER_GUN_HEIGHT_OFFSET, Player};
 use crate::states::{GameSet, GameState, gameplay_active};
 use crate::ui::cursor_over_hud;
 
 const G36_MAG_SIZE: u32 = 30;
 const AA12_MAG_SIZE: u32 = 20;
+const KRISS_VECTOR_MAG_SIZE: u32 = 33;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WeaponKind {
     RifleAutoG36,
     RifleAutoAa12,
+    SmgKrissVector,
 }
 
 impl WeaponKind {
@@ -23,6 +25,7 @@ impl WeaponKind {
         match self {
             Self::RifleAutoG36 => 1,
             Self::RifleAutoAa12 => 2,
+            Self::SmgKrissVector => 3,
         }
     }
 
@@ -30,6 +33,7 @@ impl WeaponKind {
         match self {
             Self::RifleAutoG36 => "5.56 // G36",
             Self::RifleAutoAa12 => "12G // AA12 AUTO",
+            Self::SmgKrissVector => ".45 // KRISS VECTOR",
         }
     }
 }
@@ -55,6 +59,7 @@ pub struct Weapon {
     pub range: f32,
     g36_mag: u32,
     aa12_mag: u32,
+    kriss_vector_mag: u32,
 }
 
 impl Weapon {
@@ -77,6 +82,7 @@ impl Weapon {
             range: 1316.0,
             g36_mag: G36_MAG_SIZE,
             aa12_mag: AA12_MAG_SIZE,
+            kriss_vector_mag: KRISS_VECTOR_MAG_SIZE,
         }
     }
 
@@ -88,6 +94,7 @@ impl Weapon {
         match self.kind {
             WeaponKind::RifleAutoG36 => self.g36_mag = self.mag,
             WeaponKind::RifleAutoAa12 => self.aa12_mag = self.mag,
+            WeaponKind::SmgKrissVector => self.kriss_vector_mag = self.mag,
         }
 
         self.kind = kind;
@@ -117,6 +124,19 @@ impl Weapon {
                 self.pellet_count = 10;
                 self.range = 360.0;
                 self.mag = self.aa12_mag;
+            }
+            WeaponKind::SmgKrissVector => {
+                self.damage = 12.0;
+                self.bullet_radius = 3.0;
+                self.bullet_speed = 900.0;
+                self.muzzle_offset = 22.0;
+                self.fire_interval = 0.055;
+                self.mag_size = KRISS_VECTOR_MAG_SIZE;
+                self.reload_time = 1.4;
+                self.spread = 0.18;
+                self.pellet_count = 1;
+                self.range = 850.0;
+                self.mag = self.kriss_vector_mag;
             }
         }
         self.cooldown = 0.0;
@@ -161,6 +181,8 @@ fn switch_weapon(keys: Res<ButtonInput<KeyCode>>, mut player: Query<&mut Weapon,
         Some(WeaponKind::RifleAutoG36)
     } else if keys.just_pressed(KeyCode::Digit2) {
         Some(WeaponKind::RifleAutoAa12)
+    } else if keys.just_pressed(KeyCode::Digit3) {
+        Some(WeaponKind::SmgKrissVector)
     } else {
         None
     };
@@ -226,7 +248,7 @@ fn player_fire(
     weapon.cooldown = weapon.fire_interval;
     weapon.mag -= 1;
 
-    let origin = transform.translation.xy();
+    let origin = transform.translation.xy() + Vec2::Y * PLAYER_GUN_HEIGHT_OFFSET;
     let aim_direction = Vec2::from_angle(aim.angle);
     let muzzle = origin + aim_direction * weapon.muzzle_offset;
 
@@ -256,16 +278,16 @@ fn player_fire(
         ));
     }
 
-    spawn_tracer(
-        &mut commands,
-        &mut images,
-        &assets,
-        muzzle,
-        muzzle + aim_direction * 46.0,
-        Color::srgba(1.0, 0.9, 0.6, 0.7),
-        2.0,
-        0.05,
-    );
+    // spawn_tracer(
+    //     &mut commands,
+    //     &mut images,
+    //     &assets,ds
+    //     muzzle,
+    //     muzzle + aim_direction * 46.0,
+    //     Color::srgba(1.0, 0.9, 0.6, 0.7),
+    //     2.0,
+    //     0.05,
+    // );
 
     // muzzle flash sprite
     commands.spawn((
@@ -295,10 +317,10 @@ fn player_fire(
         0.5,
     );
 
-    shake.add(if weapon.kind == WeaponKind::RifleAutoAa12 {
-        0.075
-    } else {
-        0.035
+    shake.add(match weapon.kind {
+        WeaponKind::RifleAutoG36 => 0.035,
+        WeaponKind::RifleAutoAa12 => 0.075,
+        WeaponKind::SmgKrissVector => 0.045,
     });
 }
 
@@ -309,61 +331,10 @@ fn triangular_spread(spread: f32, sample_a: f32, sample_b: f32) -> f32 {
 fn shot_spread(kind: WeaponKind, spread: f32, sample_a: f32, sample_b: f32) -> f32 {
     match kind {
         WeaponKind::RifleAutoG36 => triangular_spread(spread, sample_a, sample_b),
-        WeaponKind::RifleAutoAa12 => (sample_a * 2.0 - 1.0) * spread,
+        WeaponKind::RifleAutoAa12 | WeaponKind::SmgKrissVector => (sample_a * 2.0 - 1.0) * spread,
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{AA12_MAG_SIZE, G36_MAG_SIZE, Weapon, WeaponKind, shot_spread, triangular_spread};
-
-    #[test]
-    fn shot_spread_is_center_weighted_and_bounded() {
-        let spread = 0.05;
-        assert_eq!(triangular_spread(spread, 0.5, 0.5), 0.0);
-        assert_eq!(triangular_spread(spread, 0.0, 0.0), -spread);
-        assert_eq!(triangular_spread(spread, 1.0, 1.0), spread);
-    }
-
-    #[test]
-    fn shotgun_spread_is_uniform_across_its_wider_cone() {
-        let spread = 0.42;
-        assert_eq!(
-            shot_spread(WeaponKind::RifleAutoAa12, spread, 0.0, 0.5),
-            -spread
-        );
-        assert_eq!(
-            shot_spread(WeaponKind::RifleAutoAa12, spread, 0.5, 0.5),
-            0.0
-        );
-        assert_eq!(
-            shot_spread(WeaponKind::RifleAutoAa12, spread, 1.0, 0.5),
-            spread
-        );
-        assert_eq!(
-            shot_spread(WeaponKind::RifleAutoG36, spread, 0.0, 0.0),
-            -spread
-        );
-    }
-
-    #[test]
-    fn switching_weapons_preserves_each_magazine() {
-        let mut weapon = Weapon::rifle_auto_g36();
-        assert_eq!(weapon.mag_size, G36_MAG_SIZE);
-        assert_eq!(weapon.mag, G36_MAG_SIZE);
-
-        weapon.mag = 11;
-        weapon.switch_to(WeaponKind::RifleAutoAa12);
-        assert_eq!(weapon.mag_size, AA12_MAG_SIZE);
-        assert_eq!(weapon.mag, AA12_MAG_SIZE);
-        assert_eq!(weapon.pellet_count, 10);
-        assert_eq!(weapon.range, 360.0);
-
-        weapon.mag = 3;
-        weapon.switch_to(WeaponKind::RifleAutoG36);
-        assert_eq!(weapon.mag, 11);
-
-        weapon.switch_to(WeaponKind::RifleAutoAa12);
-        assert_eq!(weapon.mag, 3);
-    }
-}
+#[path = "../tests/unit/weapon.rs"]
+mod tests;

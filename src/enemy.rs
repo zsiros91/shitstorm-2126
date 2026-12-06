@@ -2,13 +2,11 @@ use bevy::prelude::*;
 
 use crate::arena::{ACTOR_SORT_OFFSET, Arena, Z_BRIGHT, random_edge_point, y_sort};
 use crate::assets::GameAssets;
-use crate::collision::{
-    Collider, StaticCollider, move_circle_with_collisions, segment_aabb_hit, segment_circle_hit,
-};
+use crate::collision::{Collider, StaticCollider, line_blocked, move_circle_with_collisions};
 use crate::combat::{
-    BULLET_SPRITE_SIZE, Bullet, Damage, Health, HitFlash, Hurtbox, Lifetime, Velocity,
+    BlastProjectile, Bullet, Damage, Health, HitFlash, Hurtbox, Lifetime, Velocity,
 };
-use crate::fx::{FadeOut, ScreenShake, spawn_burst, spawn_tracer};
+use crate::fx::{BlastAnimation, ScreenShake, spawn_burst};
 use crate::healthbar::spawn_health_bar;
 use crate::player::{Player, WalkAnim};
 use crate::states::{GameSet, GameState, gameplay_active};
@@ -18,8 +16,8 @@ use std::collections::HashMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EnemyKind {
-    /// Ranged bandit: keeps its distance and shoots.
-    Raider,
+    /// Floating ranged monster that fires animated blasts.
+    FloatingMonster,
     /// Melee soldier that closes distance and attacks.
     MonsterSoldier,
 }
@@ -42,6 +40,12 @@ const MONSTER_ATLAS_COLUMNS: usize = 14;
 const MONSTER_IDLE_FRAME_COUNT: usize = 2;
 const MONSTER_WALK_FRAME_COUNT: usize = 4;
 const MONSTER_ATTACK_FRAME_COUNT: usize = 10;
+const FLOATING_MONSTER_IDLE_FRAMES: usize = 2;
+const FLOATING_MONSTER_ATLAS_COLUMNS: usize = 6;
+const FLOATING_MONSTER_MOVE_FRAMES: usize = 6;
+const FLOATING_MONSTER_IDLE_FRAME_STEP: f32 = 0.45;
+const FLOATING_MONSTER_MOVE_FRAME_STEP: f32 = 0.12;
+const FLOATING_MONSTER_ATTACK_RANGE: f32 = 350.0;
 const MONSTER_WALK_START: usize = 0;
 const MONSTER_ATTACK_START: usize = MONSTER_WALK_FRAME_COUNT;
 const MONSTER_IDLE_FRAME_STEP: f32 = 0.45;
@@ -67,6 +71,14 @@ fn monster_atlas_index(state: EnemyAnimationState, elapsed: f32) -> usize {
         ),
     };
     row * MONSTER_ATLAS_COLUMNS + frame
+}
+
+fn floating_monster_atlas_index(moving: bool, frame: usize) -> usize {
+    if moving {
+        FLOATING_MONSTER_ATLAS_COLUMNS + frame % FLOATING_MONSTER_MOVE_FRAMES
+    } else {
+        frame % FLOATING_MONSTER_IDLE_FRAMES
+    }
 }
 
 #[derive(Component, Clone, Copy, Debug)]
@@ -108,7 +120,7 @@ impl Default for EnemySpawner {
             interval: 2.6,
             min_interval: 0.75,
             wave_size: 5,
-            max_alive: 40,
+            max_alive: 30,
             elapsed: 0.0,
         }
     }
@@ -170,23 +182,37 @@ pub fn spawn_enemy(
     position: Vec2,
 ) -> Entity {
     let (size, base_hp, stats, radius) = match kind {
-        EnemyKind::Raider => (
-            Vec2::new(24.0, 36.0),
-            55.0,
-            (64.0, 10.0, 22.0, 210.0, 1.15, true, 520.0),
+        EnemyKind::FloatingMonster => (
+            Vec2::splat(32.0),
+            25.0,
+            (
+                48.0,
+                15.0,
+                14.0,
+                FLOATING_MONSTER_ATTACK_RANGE,
+                1.0,
+                true,
+                100.0,
+            ),
             9.0,
         ),
         EnemyKind::MonsterSoldier => (
             Vec2::splat(32.0),
-            18.0,
-            (80.0, 12.0, 0.0, 2.0, 0.7, false, 0.0),
+            14.0,
+            (65.0, 12.0, 0.0, 2.0, 0.7, false, 0.0),
             9.0,
         ),
     };
 
     let (speed, damage, muzzle_offset, attack_range, attack_interval, ranged, bullet_speed) = stats;
     let (image, texture_atlas) = match kind {
-        EnemyKind::Raider => (frame_of(assets, kind, 0, 0), None),
+        EnemyKind::FloatingMonster => (
+            assets.floating_monster_body_sheet.clone(),
+            Some(TextureAtlas {
+                layout: assets.floating_monster_body_atlas.clone(),
+                index: 0,
+            }),
+        ),
         EnemyKind::MonsterSoldier => (
             assets.monster_body_sheet.clone(),
             Some(TextureAtlas {
@@ -238,25 +264,12 @@ pub fn spawn_enemy(
                 },
                 Transform::from_xyz(2.0, -14.0, -1.4),
             ));
-            if kind == EnemyKind::Raider {
-                parent.spawn((
-                    Sprite {
-                        image: assets.raider_gun.clone(),
-                        ..default()
-                    },
-                    Transform::from_xyz(7.0, 0.0, 0.2),
-                    EnemyGun,
-                ));
-            }
         })
         .id();
 
     spawn_health_bar(commands, entity, position, 26.0, 25.0, true);
     entity
 }
-
-#[derive(Component)]
-pub struct EnemyGun;
 
 #[derive(Component, Default)]
 struct EnemyPath {
@@ -327,13 +340,6 @@ fn path_direction(path: &mut EnemyPath, position: Vec2) -> Option<Vec2> {
     None
 }
 
-fn frame_of(assets: &GameAssets, kind: EnemyKind, dir: usize, frame: usize) -> Handle<Image> {
-    match kind {
-        EnemyKind::Raider => assets.raider_body[dir][frame].clone(),
-        EnemyKind::MonsterSoldier => assets.monster_body_sheet.clone(),
-    }
-}
-
 /// 0=down 1=left 2=up 3=right, from a world-space aim angle.
 fn dir_from_angle(angle: f32) -> usize {
     if angle.abs() < std::f32::consts::FRAC_PI_4 {
@@ -392,7 +398,12 @@ fn spawn_edge_enemies(
             position = random_edge_point(&arena, 40.0);
         }
 
-        spawn_enemy(&mut commands, &assets, EnemyKind::MonsterSoldier, position);
+        let kind = if fastrand::f32() < 0.2 {
+            EnemyKind::FloatingMonster
+        } else {
+            EnemyKind::MonsterSoldier
+        };
+        spawn_enemy(&mut commands, &assets, kind, position);
     }
 }
 
@@ -410,27 +421,6 @@ fn snapshot_enemies(
         .extend(enemies.iter().map(|(entity, transform, collider)| {
             (entity, transform.translation.xy(), collider.radius())
         }));
-}
-
-fn line_blocked(
-    from: Vec2,
-    to: Vec2,
-    statics: &Query<(&Transform, &StaticCollider), Without<Enemy>>,
-) -> bool {
-    for (static_transform, static_collider) in statics {
-        let hit = match static_collider.0 {
-            Collider::Circle { radius } => {
-                segment_circle_hit(from, to, static_transform.translation.xy(), radius).is_some()
-            }
-            Collider::Aabb { half } => {
-                segment_aabb_hit(from, to, static_transform.translation.xy(), half)
-            }
-        };
-        if hit {
-            return true;
-        }
-    }
-    false
 }
 
 fn effective_attack_distance(
@@ -467,7 +457,6 @@ fn enemy_ai(
     mut damage: MessageWriter<Damage>,
     mut commands: Commands,
     assets: Res<GameAssets>,
-    mut images: ResMut<Assets<Image>>,
     mut shake: ResMut<ScreenShake>,
 ) {
     let Ok((player_entity, player_transform, player_collider, player_hurtbox)) = player.single()
@@ -500,7 +489,7 @@ fn enemy_ai(
         let direction = to_player.normalize_or_zero();
         let attack_distance =
             effective_attack_distance(enemy.attack_range, radius, player_hurtbox, direction);
-        let can_see = !line_blocked(position, player_position, &statics);
+        let can_see = !line_blocked(position, player_position, static_colliders.iter().copied());
 
         let path_direction = if center_distance > attack_distance * 0.9 {
             refresh_enemy_path(&mut path, navmesh, position, player_position, dt);
@@ -536,13 +525,23 @@ fn enemy_ai(
         let mut steered = desired;
         if path_direction.is_none()
             && desired.length_squared() > 1.0
-            && line_blocked(position, position + desired * 0.2, &statics)
+            && line_blocked(
+                position,
+                position + desired * 0.2,
+                static_colliders.iter().copied(),
+            )
         {
             let angle = desired.y.atan2(desired.x);
             let alt = [0.9, -0.9, 1.7, -1.7]
                 .iter()
                 .map(|&turn| Vec2::from_angle(angle + turn) * desired.length())
-                .find(|candidate| !line_blocked(position, position + *candidate * 0.2, &statics));
+                .find(|candidate| {
+                    !line_blocked(
+                        position,
+                        position + *candidate * 0.2,
+                        static_colliders.iter().copied(),
+                    )
+                });
             if let Some(candidate) = alt {
                 steered = candidate;
             } else {
@@ -621,15 +620,30 @@ fn enemy_ai(
                     animation.elapsed += dt;
                 }
             }
-        } else if moving {
-            walk.timer += dt;
-            if walk.timer >= 0.12 {
-                walk.timer = 0.0;
-                walk.frame = (walk.frame + 1) % 2;
-            }
         } else {
-            walk.timer = 0.0;
-            walk.frame = 0;
+            let was_moving = walk.moving;
+            walk.moving = moving;
+            if moving {
+                if !was_moving {
+                    walk.timer = 0.0;
+                    walk.frame = 0;
+                }
+                walk.timer += dt;
+                if walk.timer >= FLOATING_MONSTER_MOVE_FRAME_STEP {
+                    walk.timer %= FLOATING_MONSTER_MOVE_FRAME_STEP;
+                    walk.frame = (walk.frame + 1) % FLOATING_MONSTER_MOVE_FRAMES;
+                }
+            } else {
+                if was_moving {
+                    walk.timer = 0.0;
+                    walk.frame = 0;
+                }
+                walk.timer += dt;
+                if walk.timer >= FLOATING_MONSTER_IDLE_FRAME_STEP {
+                    walk.timer %= FLOATING_MONSTER_IDLE_FRAME_STEP;
+                    walk.frame = (walk.frame + 1) % FLOATING_MONSTER_IDLE_FRAMES;
+                }
+            }
         }
 
         // attack
@@ -643,15 +657,15 @@ fn enemy_ai(
                 continue;
             }
             enemy.attack_cooldown = enemy.attack_interval;
-            fire_raider(
+            fire_floating_monster(
                 &mut commands,
-                &mut images,
                 &assets,
                 position,
                 face_angle,
                 enemy.damage,
                 enemy.bullet_speed,
                 enemy.muzzle_offset,
+                enemy.attack_range,
                 &mut shake,
             );
         } else {
@@ -682,68 +696,46 @@ fn enemy_ai(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn fire_raider(
+fn fire_floating_monster(
     commands: &mut Commands,
-    images: &mut Assets<Image>,
     assets: &GameAssets,
     position: Vec2,
     angle: f32,
     damage: f32,
     speed: f32,
     muzzle_offset: f32,
+    range: f32,
     shake: &mut ScreenShake,
 ) {
-    let spread = (fastrand::f32() - 0.5) * 0.14;
+    let spread = (fastrand::f32() - 0.5) * 0.07;
     let shot_angle = angle + spread;
     let direction = Vec2::from_angle(shot_angle);
     let muzzle = position + direction * muzzle_offset;
 
     commands.spawn((
         Sprite {
-            image: assets.bullet.clone(),
-            custom_size: Some(BULLET_SPRITE_SIZE),
-            color: Color::srgb(1.0, 0.66, 0.42),
+            image: assets.blast_sprite_sheet.clone(),
+            texture_atlas: Some(TextureAtlas {
+                layout: assets.blast_sprite_atlas.clone(),
+                index: 0,
+            }),
+            custom_size: Some(Vec2::splat(18.0)),
             ..default()
         },
         Transform::from_xyz(muzzle.x, muzzle.y, Z_BRIGHT)
             .with_rotation(Quat::from_rotation_z(shot_angle)),
+        BlastProjectile,
+        BlastAnimation::default(),
         Velocity(direction * speed),
         Bullet {
             damage,
-            radius: 4.0,
+            radius: 7.0,
             friendly: false,
         },
-        Lifetime(2.0),
+        Lifetime(range / speed),
         DespawnOnExit(GameState::Playing),
     ));
-
-    spawn_tracer(
-        commands,
-        images,
-        assets,
-        muzzle,
-        muzzle + direction * 40.0,
-        Color::srgba(1.0, 0.6, 0.35, 0.6),
-        2.0,
-        0.05,
-    );
-
-    commands.spawn((
-        Sprite {
-            image: assets.muzzle_flash.clone(),
-            custom_size: Some(Vec2::splat(22.0)),
-            color: Color::srgb(1.0, 0.78, 0.42),
-            ..default()
-        },
-        Transform::from_xyz(muzzle.x, muzzle.y, Z_BRIGHT + 1.0)
-            .with_rotation(Quat::from_rotation_z(shot_angle)),
-        FadeOut {
-            timer: 0.05,
-            duration: 0.05,
-        },
-        DespawnOnExit(GameState::Playing),
-    ));
-    shake.add(0.03);
+    shake.add(0.02);
 }
 
 fn animate_enemies(
@@ -755,15 +747,16 @@ fn animate_enemies(
         &mut Sprite,
         &mut Transform,
     )>,
-    mut guns: Query<(&mut Transform, &ChildOf), (With<EnemyGun>, Without<Enemy>)>,
-    parents: Query<&Enemy>,
 ) {
     for (enemy, walk, animation, mut sprite, mut transform) in &mut enemies {
         match enemy.kind {
-            EnemyKind::Raider => {
-                sprite.image = frame_of(&assets, enemy.kind, walk.dir, walk.frame);
-                sprite.custom_size = Some(Vec2::new(24.0, 36.0));
-                sprite.texture_atlas = None;
+            EnemyKind::FloatingMonster => {
+                sprite.image = assets.floating_monster_body_sheet.clone();
+                if let Some(atlas) = &mut sprite.texture_atlas {
+                    atlas.index = floating_monster_atlas_index(walk.moving, walk.frame);
+                }
+                sprite.custom_size = Some(Vec2::splat(32.0));
+                sprite.flip_x = walk.dir == 1;
             }
             EnemyKind::MonsterSoldier => {
                 let frame = monster_atlas_index(animation.state, animation.elapsed);
@@ -777,102 +770,8 @@ fn animate_enemies(
         }
         transform.translation.z = y_sort(transform.translation.y - ACTOR_SORT_OFFSET);
     }
-
-    for (mut gun, parent) in &mut guns {
-        let Ok(enemy) = parents.get(parent.parent()) else {
-            continue;
-        };
-        let _ = enemy;
-        gun.translation.z = 0.2;
-    }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{
-        EnemyAnimationState, EnemyPath, EnemySpawner, NavMesh, effective_attack_distance,
-        monster_atlas_index, path_direction, spawn_batch_size,
-    };
-    use crate::collision::Collider;
-    use crate::combat::Hurtbox;
-    use bevy::prelude::{Vec2, default};
-
-    #[test]
-    fn enemies_are_enabled_by_default() {
-        let spawner = EnemySpawner::default();
-        assert!(spawner.enabled);
-        assert_eq!(spawner.wave_size, 5);
-        assert_eq!(spawner.max_alive, 40);
-    }
-
-    #[test]
-    fn spawn_batch_fills_but_never_exceeds_the_alive_cap() {
-        assert_eq!(spawn_batch_size(100, 0, 100), 100);
-        assert_eq!(spawn_batch_size(100, 95, 100), 5);
-        assert_eq!(spawn_batch_size(100, 100, 100), 0);
-    }
-
-    #[test]
-    fn monster_animation_frames_use_idle_walk_and_attack_rows() {
-        assert_eq!(monster_atlas_index(EnemyAnimationState::Idle, 0.0), 0);
-        assert_eq!(monster_atlas_index(EnemyAnimationState::Idle, 0.45), 1);
-        assert_eq!(monster_atlas_index(EnemyAnimationState::Walking, 0.0), 14);
-        assert_eq!(monster_atlas_index(EnemyAnimationState::Walking, 0.37), 17);
-        assert_eq!(monster_atlas_index(EnemyAnimationState::Attacking, 0.0), 18);
-        assert_eq!(monster_atlas_index(EnemyAnimationState::Attacking, 1.0), 27);
-    }
-
-    #[test]
-    fn monster_soldier_melee_reach_only_extends_slightly_past_contact() {
-        let hurtbox = Hurtbox(Collider::aabb(Vec2::new(5.0, 9.0)));
-        assert_eq!(effective_attack_distance(2.0, 9.0, &hurtbox, Vec2::X), 16.0);
-        assert_eq!(effective_attack_distance(2.0, 9.0, &hurtbox, Vec2::Y), 20.0);
-    }
-
-    #[test]
-    fn navmesh_routes_around_obstacles() {
-        let navmesh = NavMesh::from_edge_and_obstacles(
-            vec![
-                Vec2::new(-100.0, -100.0),
-                Vec2::new(100.0, -100.0),
-                Vec2::new(100.0, 100.0),
-                Vec2::new(-100.0, 100.0),
-            ],
-            vec![vec![
-                Vec2::new(-10.0, -40.0),
-                Vec2::new(10.0, -40.0),
-                Vec2::new(10.0, 40.0),
-                Vec2::new(-10.0, 40.0),
-            ]],
-        );
-
-        let route = navmesh
-            .transformed_path(
-                Vec2::new(-80.0, 0.0).extend(0.0),
-                Vec2::new(80.0, 0.0).extend(0.0),
-            )
-            .expect("a path should exist around the obstacle");
-
-        assert!(
-            route
-                .path
-                .iter()
-                .any(|point| point.y.abs() >= 40.0 - f32::EPSILON)
-        );
-    }
-
-    #[test]
-    fn path_direction_advances_to_the_next_waypoint() {
-        let mut path = EnemyPath {
-            waypoints: vec![Vec2::ZERO, Vec2::new(20.0, 0.0), Vec2::new(20.0, 20.0)],
-            next_waypoint: 1,
-            ..default()
-        };
-
-        assert_eq!(
-            path_direction(&mut path, Vec2::new(20.0, 0.0)),
-            Some(Vec2::Y)
-        );
-        assert_eq!(path.next_waypoint, 2);
-    }
-}
+#[path = "../tests/unit/enemy.rs"]
+mod tests;

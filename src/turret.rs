@@ -1,8 +1,8 @@
 use bevy::prelude::*;
 
-use crate::arena::{NavigationObstacle, Z_BRIGHT, y_sort};
+use crate::arena::{Arena, NavigationObstacle, Z_BRIGHT, y_sort};
 use crate::assets::GameAssets;
-use crate::collision::{Collider, StaticCollider};
+use crate::collision::{Collider, StaticCollider, circle_aabb_pushout, line_blocked};
 use crate::combat::{BULLET_SPRITE_SIZE, Bullet, Health, HitFlash, Lifetime, Velocity};
 use crate::enemy::Enemy;
 use crate::fx::{FadeOut, spawn_casing};
@@ -12,10 +12,12 @@ use crate::states::{GameSet, GameState, gameplay_active};
 use vleue_navigator::prelude::PrimitiveObstacle;
 
 const TURRET_SIZE: Vec2 = Vec2::splat(38.0);
-const TURRET_HEAD_SIZE: f32 = 40.0;
+const TURRET_HEAD_SIZE: Vec2 = Vec2::new(38.0, 20.0);
 const TURRET_COLLISION_RADIUS: f32 = 17.0;
-const TURRET_PLACEMENT_OFFSET: f32 = 40.0;
-const TURRET_MAX_AMMO: u32 = 1_000;
+const TURRET_PLACEMENT_OFFSET: f32 = 36.0;
+const TURRET_MAX_COUNT: usize = 4;
+const TURRET_PLACEMENT_COOLDOWN: f32 = 0.25;
+const TURRET_MAX_AMMO: u32 = 240;
 const TURRET_HEALTH: f32 = 180.0;
 const TURRET_RANGE: f32 = 420.0;
 const TURRET_HEAD_TURN_SPEED: f32 = 1.5;
@@ -26,7 +28,7 @@ const TURRET_BULLET_SPEED: f32 = 820.0;
 const TURRET_MUZZLE_OFFSET: f32 = 23.0;
 
 #[derive(Component)]
-struct Turret {
+pub(crate) struct Turret {
     ammo: u32,
     max_ammo: u32,
     cooldown: f32,
@@ -36,6 +38,11 @@ struct Turret {
     damage: f32,
     bullet_speed: f32,
     muzzle_offset: f32,
+}
+
+#[derive(Resource, Default)]
+struct TurretPlacement {
+    cooldown: f32,
 }
 
 impl Turret {
@@ -69,48 +76,86 @@ pub struct TurretPlugin;
 
 impl Plugin for TurretPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(
-            Update,
-            place_turret.in_set(GameSet::Input).run_if(gameplay_active),
-        )
-        .add_systems(
-            Update,
-            update_turrets
-                .in_set(GameSet::Combat)
-                .before(crate::combat::bullet_collision)
-                .run_if(gameplay_active),
-        )
-        .add_systems(
-            Update,
-            update_turret_ammo_bars
-                .in_set(GameSet::Ui)
-                .run_if(gameplay_active),
-        );
+        app.init_resource::<TurretPlacement>()
+            .add_systems(
+                Update,
+                place_turret.in_set(GameSet::Input).run_if(gameplay_active),
+            )
+            .add_systems(
+                Update,
+                update_turrets
+                    .in_set(GameSet::Combat)
+                    .before(crate::combat::bullet_collision)
+                    .run_if(gameplay_active),
+            )
+            .add_systems(
+                Update,
+                update_turret_ammo_bars
+                    .in_set(GameSet::Ui)
+                    .run_if(gameplay_active),
+            );
     }
 }
 
 fn place_turret(
+    time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
     mut commands: Commands,
     assets: Res<GameAssets>,
+    arena: Res<Arena>,
     player: Query<(&Transform, &Aim), With<Player>>,
+    turrets: Query<(), With<Turret>>,
+    statics: Query<(&Transform, &StaticCollider)>,
+    mut placement: ResMut<TurretPlacement>,
 ) {
+    placement.cooldown = (placement.cooldown - time.delta_secs()).max(0.0);
     if !keys.just_pressed(KeyCode::KeyT) {
+        return;
+    }
+    if placement.cooldown > 0.0 || turrets.iter().count() >= TURRET_MAX_COUNT {
         return;
     }
 
     let Ok((player_transform, aim)) = player.single() else {
         return;
     };
-    spawn_turret(
-        &mut commands,
-        &assets,
-        turret_position_next_to_player(player_transform.translation.xy(), aim.angle),
-    );
+    let position = turret_position_next_to_player(player_transform.translation.xy(), aim.angle);
+    let obstacles = statics
+        .iter()
+        .map(|(transform, collider)| (transform.translation.xy(), collider.0));
+    if !turret_position_valid(position, arena.half, obstacles) {
+        return;
+    }
+
+    spawn_turret(&mut commands, &assets, position);
+    placement.cooldown = TURRET_PLACEMENT_COOLDOWN;
 }
 
 fn turret_position_next_to_player(player_position: Vec2, aim_angle: f32) -> Vec2 {
-    player_position + Vec2::from_angle(aim_angle) * TURRET_PLACEMENT_OFFSET
+    player_position
+        + Vec2::from_angle(aim_angle + std::f32::consts::FRAC_PI_2) * TURRET_PLACEMENT_OFFSET
+}
+
+fn turret_position_valid(
+    position: Vec2,
+    arena_half: Vec2,
+    mut obstacles: impl Iterator<Item = (Vec2, Collider)>,
+) -> bool {
+    let limit = arena_half - Vec2::splat(TURRET_COLLISION_RADIUS);
+    if position.abs().cmpgt(limit).any() {
+        return false;
+    }
+
+    obstacles.all(|(obstacle_position, collider)| match collider {
+        Collider::Circle { radius } => {
+            position.distance_squared(obstacle_position)
+                >= (TURRET_COLLISION_RADIUS + radius).powi(2)
+        }
+        Collider::Aabb { half } => {
+            circle_aabb_pushout(position, TURRET_COLLISION_RADIUS, obstacle_position, half)
+                .is_none()
+        }
+    })
 }
 
 fn spawn_turret(commands: &mut Commands, assets: &GameAssets, position: Vec2) -> Entity {
@@ -137,7 +182,7 @@ fn spawn_turret(commands: &mut Commands, assets: &GameAssets, position: Vec2) ->
         parent.spawn((
             Sprite {
                 image: assets.turret_head.clone(),
-                custom_size: Some(Vec2::splat(TURRET_HEAD_SIZE)),
+                custom_size: Some(TURRET_HEAD_SIZE),
                 ..default()
             },
             Transform::from_xyz(0.0, 0.0, 0.5),
@@ -187,6 +232,8 @@ fn update_turrets(
     mut commands: Commands,
     enemies: Query<(Entity, &Transform), With<Enemy>>,
     mut turrets: Query<(&Transform, &mut Turret), (Without<TurretHead>, Without<Enemy>)>,
+    statics: Query<(&Transform, &StaticCollider), (Without<Turret>, Without<TurretHead>)>,
+    turret_blockers: Query<(Entity, &Transform, &Collider), (With<Turret>, Without<TurretHead>)>,
     mut heads: Query<
         (&ChildOf, &mut Transform),
         (With<TurretHead>, Without<Turret>, Without<Enemy>),
@@ -200,12 +247,30 @@ fn update_turrets(
         };
         turret.cooldown = (turret.cooldown - dt).max(0.0);
         let origin = turret_transform.translation.xy();
+        let turret_entity = parent.parent();
         let target = closest_target(
             origin,
             enemies
                 .iter()
                 .map(|(entity, transform)| (entity, transform.translation.xy())),
             turret.range,
+            |target| {
+                !line_blocked(
+                    origin,
+                    target,
+                    statics
+                        .iter()
+                        .map(|(transform, collider)| (transform.translation.xy(), collider.0))
+                        .chain(
+                            turret_blockers
+                                .iter()
+                                .filter(|(entity, _, _)| *entity != turret_entity)
+                                .map(|(_, transform, collider)| {
+                                    (transform.translation.xy(), *collider)
+                                }),
+                        ),
+                )
+            },
         );
         let Some((_, target_position)) = target else {
             continue;
@@ -243,11 +308,16 @@ fn closest_target(
     origin: Vec2,
     candidates: impl Iterator<Item = (Entity, Vec2)>,
     range: f32,
+    mut has_line_of_sight: impl FnMut(Vec2) -> bool,
 ) -> Option<(Entity, Vec2)> {
     candidates
         .filter_map(|(entity, position)| {
             let distance_squared = origin.distance_squared(position);
-            (distance_squared <= range * range).then_some((entity, position, distance_squared))
+            (distance_squared <= range * range && has_line_of_sight(position)).then_some((
+                entity,
+                position,
+                distance_squared,
+            ))
         })
         .min_by(|left, right| left.2.total_cmp(&right.2))
         .map(|(entity, position, _)| (entity, position))
@@ -340,65 +410,5 @@ fn update_turret_ammo_bars(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{
-        closest_target, rotate_angle_towards, shortest_angle_difference,
-        turret_position_next_to_player, update_turret_ammo_bars, update_turrets,
-    };
-    use bevy::prelude::{App, IntoScheduleConfigs, Update, Vec2, World};
-
-    #[test]
-    fn turret_selects_the_closest_enemy_inside_its_range() {
-        let mut world = World::new();
-        let far = world.spawn_empty().id();
-        let near = world.spawn_empty().id();
-        let outside = world.spawn_empty().id();
-
-        let target = closest_target(
-            Vec2::ZERO,
-            [
-                (far, Vec2::new(80.0, 0.0)),
-                (near, Vec2::new(20.0, 0.0)),
-                (outside, Vec2::new(120.0, 0.0)),
-            ]
-            .into_iter(),
-            100.0,
-        );
-
-        assert_eq!(target, Some((near, Vec2::new(20.0, 0.0))));
-    }
-
-    #[test]
-    fn turret_is_placed_beside_the_player() {
-        let player_position = Vec2::new(12.0, -8.0);
-        let turret_position = turret_position_next_to_player(player_position, 0.0);
-
-        assert!((turret_position.distance(player_position) - 40.0).abs() < 0.001);
-        assert!((turret_position.x - player_position.x - 40.0).abs() < 0.001);
-        assert!((turret_position.y - player_position.y).abs() < 0.001);
-    }
-
-    #[test]
-    fn turret_system_queries_initialize_without_conflicts() {
-        let mut app = App::new();
-        app.add_systems(
-            Update,
-            (
-                update_turrets.run_if(|| false),
-                update_turret_ammo_bars.run_if(|| false),
-            ),
-        );
-
-        app.update();
-    }
-
-    #[test]
-    fn turret_head_turns_at_a_limited_rate_across_angle_wraparound() {
-        let current = std::f32::consts::PI - 0.1;
-        let target = -std::f32::consts::PI + 0.1;
-        let next = rotate_angle_towards(current, target, 0.05);
-
-        assert!((shortest_angle_difference(current, next).abs() - 0.05).abs() < 0.001);
-        assert!((shortest_angle_difference(next, target).abs() - 0.15).abs() < 0.001);
-    }
-}
+#[path = "../tests/unit/turret.rs"]
+mod tests;

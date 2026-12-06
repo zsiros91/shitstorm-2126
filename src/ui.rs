@@ -387,6 +387,7 @@ fn spawn_hud(mut commands: Commands, assets: Res<GameAssets>) {
                             let icon = match slot {
                                 1 => Some(assets.rifle_auto_g36.clone()),
                                 2 => Some(assets.rifle_auto_aa12.clone()),
+                                3 => Some(assets.smg_kriss_vector.clone()),
                                 _ => None,
                             };
                             if let Some(icon) = icon {
@@ -426,7 +427,7 @@ fn spawn_hud(mut commands: Commands, assets: Res<GameAssets>) {
                     ..default()
                 },
                 Text::new(
-                    "WASD MOVE   SHIFT SPRINT   LMB FIRE   1/2 SWITCH WEAPON   R RELOAD   T TURRET",
+                    "WASD MOVE   SHIFT SPRINT   LMB FIRE   1/2/3 SWITCH WEAPON   R RELOAD   T TURRET",
                 ),
                 ui_font(&assets, 12.0, false),
                 TextColor(Color::srgba(0.66, 0.72, 0.7, 0.92)),

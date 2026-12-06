@@ -465,11 +465,5 @@ fn spawn_arena(mut commands: Commands, assets: Res<GameAssets>) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::y_sort;
-
-    #[test]
-    fn lower_world_y_sorts_in_front() {
-        assert!(y_sort(-10.0) > y_sort(10.0));
-    }
-}
+#[path = "../tests/unit/arena.rs"]
+mod tests;

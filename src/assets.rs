@@ -40,8 +40,11 @@ pub struct GameAssets {
     pub player_body_atlas: Handle<TextureAtlasLayout>,
     pub rifle_auto_g36: Handle<Image>,
     pub rifle_auto_aa12: Handle<Image>,
-    pub raider_body: [[Handle<Image>; 2]; 4],
-    pub raider_gun: Handle<Image>,
+    pub smg_kriss_vector: Handle<Image>,
+    pub floating_monster_body_sheet: Handle<Image>,
+    pub floating_monster_body_atlas: Handle<TextureAtlasLayout>,
+    pub blast_sprite_sheet: Handle<Image>,
+    pub blast_sprite_atlas: Handle<TextureAtlasLayout>,
     pub monster_body_sheet: Handle<Image>,
     pub monster_body_atlas: Handle<TextureAtlasLayout>,
 
@@ -88,6 +91,26 @@ impl FromWorld for GameAssets {
                 .add(TextureAtlasLayout::from_grid(
                     UVec2::splat(32),
                     14,
+                    3,
+                    None,
+                    None,
+                ));
+        let floating_monster_body_atlas =
+            world
+                .resource_mut::<Assets<TextureAtlasLayout>>()
+                .add(TextureAtlasLayout::from_grid(
+                    UVec2::splat(32),
+                    6,
+                    3,
+                    None,
+                    None,
+                ));
+        let blast_sprite_atlas =
+            world
+                .resource_mut::<Assets<TextureAtlasLayout>>()
+                .add(TextureAtlasLayout::from_grid(
+                    UVec2::splat(12),
+                    4,
                     3,
                     None,
                     None,
@@ -182,25 +205,11 @@ impl FromWorld for GameAssets {
             player_body_atlas,
             rifle_auto_g36: load("sprites/rifle_auto_g36.png"),
             rifle_auto_aa12: load("sprites/rifle_auto_aa12.png"),
-            raider_body: [
-                [
-                    load("sprites/raider_body_0_0.png"),
-                    load("sprites/raider_body_0_1.png"),
-                ],
-                [
-                    load("sprites/raider_body_1_0.png"),
-                    load("sprites/raider_body_1_1.png"),
-                ],
-                [
-                    load("sprites/raider_body_2_0.png"),
-                    load("sprites/raider_body_2_1.png"),
-                ],
-                [
-                    load("sprites/raider_body_3_0.png"),
-                    load("sprites/raider_body_3_1.png"),
-                ],
-            ],
-            raider_gun: load("sprites/raider_gun.png"),
+            smg_kriss_vector: load("sprites/smg_kriss_vector.png"),
+            floating_monster_body_sheet: load("sprites/monster_floating_body_sprite_sheet.png"),
+            floating_monster_body_atlas,
+            blast_sprite_sheet: load("sprites/blast_sprite_sheet.png"),
+            blast_sprite_atlas,
             monster_body_sheet: load("sprites/monster_body_sprite_sheet.png"),
             monster_body_atlas,
 
