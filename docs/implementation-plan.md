@@ -61,7 +61,7 @@ Scope: all findings from the static-analysis review of the current working tree.
 
 - `src/fx.rs:170-239`, callers `src/weapon.rs:259-268` and `src/enemy.rs:720-729`.
 - Replace the 64x64 render target and `Camera2d` created per shot with a direct rotated sprite using `assets.tracer`, `custom_size(length, width)`, `FadeOut`, and `DespawnOnExit`.
-- Remove the `images` parameters from `spawn_tracer`, `player_fire`, `fire_raider`, and `enemy_ai`; remove now-unused render imports.
+- Remove the `images` parameters from `spawn_tracer`, `player_fire`, `fire_floating_monster`, and `enemy_ai`; remove now-unused render imports.
 - Measure FPS before and after.
 
 ### 11. Avoid per-frame HUD text layout

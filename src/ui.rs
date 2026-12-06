@@ -204,7 +204,7 @@ fn spawn_menu(mut commands: Commands, assets: Res<GameAssets>) {
                 ));
                 panel.spawn((
                     Text::new(
-                        "THE GRID IS GONE. THE RAIDERS ARE NOT.\n\
+                        "THE GRID IS GONE. THE MONSTERS REMAIN.\n\
                          PICK THROUGH THE RUINS AND KEEP BREATHING.",
                     ),
                     ui_font(&assets, 19.0, false),
