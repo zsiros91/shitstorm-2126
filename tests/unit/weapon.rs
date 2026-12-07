@@ -37,6 +37,8 @@ fn switching_weapons_preserves_each_magazine() {
     let mut weapon = Weapon::rifle_auto_g36();
     assert_eq!(weapon.mag_size, G36_MAG_SIZE);
     assert_eq!(weapon.mag, G36_MAG_SIZE);
+    assert_eq!(weapon.penetration, 2);
+    assert_eq!(weapon.knockback, 180.0);
 
     weapon.mag = 11;
     weapon.switch_to(WeaponKind::RifleAutoAa12);
@@ -44,6 +46,8 @@ fn switching_weapons_preserves_each_magazine() {
     assert_eq!(weapon.mag, AA12_MAG_SIZE);
     assert_eq!(weapon.pellet_count, 10);
     assert_eq!(weapon.range, 360.0);
+    assert_eq!(weapon.penetration, 0);
+    assert_eq!(weapon.knockback, 28.0);
 
     weapon.mag = 3;
     weapon.switch_to(WeaponKind::RifleAutoG36);
@@ -57,6 +61,8 @@ fn switching_weapons_preserves_each_magazine() {
     assert_eq!(weapon.mag, KRISS_VECTOR_MAG_SIZE);
     assert_eq!(weapon.fire_interval, 0.055);
     assert_eq!(weapon.spread, 0.18);
+    assert_eq!(weapon.penetration, 1);
+    assert_eq!(weapon.knockback, 100.0);
     weapon.mag = 9;
     weapon.switch_to(WeaponKind::RifleAutoG36);
     weapon.switch_to(WeaponKind::SmgKrissVector);

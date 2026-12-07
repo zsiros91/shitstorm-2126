@@ -345,6 +345,7 @@ fn fire_turret(
         Bullet {
             damage: turret.damage,
             radius: 4.0,
+            knockback: 0.0,
             friendly: true,
         },
         // A round cannot reach a target beyond this turret's range.

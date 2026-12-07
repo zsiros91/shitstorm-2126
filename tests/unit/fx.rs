@@ -1,6 +1,17 @@
-use super::{BlastAnimation, apply_blast_detonations};
+use super::{BlastAnimation, ScreenShake, apply_blast_detonations};
 use crate::combat::BlastDetonated;
 use bevy::prelude::*;
+
+#[test]
+fn screen_shake_contributions_combine_without_linear_spikes() {
+    let mut shake = ScreenShake::default();
+    shake.add(0.3);
+    shake.add(0.4);
+    assert!((shake.trauma - 0.5).abs() < f32::EPSILON);
+
+    shake.add(2.0);
+    assert_eq!(shake.trauma, 1.0);
+}
 
 #[test]
 fn blast_animation_uses_manifest_flight_and_explosion_rows() {

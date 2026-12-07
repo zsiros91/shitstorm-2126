@@ -60,6 +60,23 @@ fn projectile_does_not_hit_target_behind_obstacle() {
 }
 
 #[test]
+fn penetrating_bullet_hits_configured_additional_targets_with_damage_falloff() {
+    let mut world = World::new();
+    let first = world.spawn_empty().id();
+    let second = world.spawn_empty().id();
+    let third = world.spawn_empty().id();
+    let mut penetration = BulletPenetration::new(2);
+
+    assert!(penetration.continue_after_hit(first));
+    assert!(penetration.has_hit(first));
+    assert!((penetration.damage_scale() - 0.7).abs() < f32::EPSILON);
+    assert!(!penetration.continue_after_hit(first));
+    assert!(penetration.continue_after_hit(second));
+    assert!((penetration.damage_scale() - 0.49).abs() < f32::EPSILON);
+    assert!(!penetration.continue_after_hit(third));
+}
+
+#[test]
 fn spatial_grid_finds_colliders_across_cell_boundaries_only_near_the_segment() {
     let mut grid = SpatialGrid::default();
     grid.insert(None, Vec2::new(67.0, 0.0), Collider::circle(5.0));

@@ -25,6 +25,12 @@ enum HudText {
 #[derive(Component)]
 struct PauseOverlay;
 
+#[derive(Component, Clone, Copy)]
+enum PauseAction {
+    Resume,
+    QuitToMenu,
+}
+
 /// Vertical vitals bar; `kind` picks which stat drives the fill.
 #[derive(Component, Clone, Copy)]
 enum VitalBar {
@@ -64,8 +70,6 @@ pub struct UiPlugin;
 impl Plugin for UiPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<RunStats>()
-            .add_systems(OnEnter(GameState::Menu), spawn_menu)
-            .add_systems(Update, menu_input.run_if(in_state(GameState::Menu)))
             .add_systems(
                 OnEnter(GameState::Playing),
                 (spawn_hud, reset_paused, reset_stats).chain(),
@@ -75,6 +79,8 @@ impl Plugin for UiPlugin {
                 (
                     toggle_pause.run_if(in_state(GameState::Playing)),
                     sync_pause_overlay.run_if(in_state(GameState::Playing)),
+                    pause_button_action.run_if(in_state(GameState::Playing)),
+                    style_pause_buttons.run_if(in_state(GameState::Playing)),
                     update_hud.in_set(GameSet::Ui).run_if(gameplay_active),
                     move_crosshair.run_if(in_state(GameState::Playing)),
                     count_kills.in_set(GameSet::Ui).run_if(gameplay_active),
@@ -107,7 +113,7 @@ fn framed_image(image: Handle<Image>, border: f32) -> ImageNode {
     }
 }
 
-fn ui_font(assets: &GameAssets, size: f32, bold: bool) -> TextFont {
+pub(crate) fn ui_font(assets: &GameAssets, size: f32, bold: bool) -> TextFont {
     TextFont::from_font_size(size).with_font(if bold {
         assets.font_bold.clone()
     } else {
@@ -129,116 +135,6 @@ pub fn cursor_over_hud(window: &Window) -> bool {
     window
         .cursor_position()
         .is_some_and(|cursor| hud_blocks(cursor, window.size()))
-}
-
-// ---------------------------------------------------------------------------
-// menu
-// ---------------------------------------------------------------------------
-
-fn spawn_menu(mut commands: Commands, assets: Res<GameAssets>) {
-    commands
-        .spawn((
-            Node {
-                position_type: PositionType::Absolute,
-                width: Val::Percent(100.0),
-                height: Val::Percent(100.0),
-                align_items: AlignItems::Center,
-                justify_content: JustifyContent::Center,
-                ..default()
-            },
-            BackgroundColor(Color::srgba(0.012, 0.016, 0.02, 0.98)),
-            DespawnOnExit(GameState::Menu),
-        ))
-        .with_children(|root| {
-            root.spawn((
-                Node {
-                    width: Val::Px(720.0),
-                    height: Val::Px(520.0),
-                    flex_direction: FlexDirection::Column,
-                    align_items: AlignItems::Center,
-                    justify_content: JustifyContent::Center,
-                    row_gap: Val::Px(12.0),
-                    border: UiRect::all(Val::Px(2.0)),
-                    ..default()
-                },
-                framed_image(assets.ui_panel.clone(), 5.0),
-                BorderColor::all(Color::srgba(0.84, 0.69, 0.36, 0.7)),
-                BackgroundColor(Color::srgba(0.02, 0.03, 0.03, 0.55)),
-            ))
-            .with_children(|panel| {
-                panel.spawn((
-                    ImageNode {
-                        image: assets.portrait.clone(),
-                        color: Color::srgba(1.0, 1.0, 1.0, 0.95),
-                        ..default()
-                    },
-                    Node {
-                        width: Val::Px(72.0),
-                        height: Val::Px(72.0),
-                        margin: UiRect::bottom(Val::Px(6.0)),
-                        ..default()
-                    },
-                ));
-                panel.spawn((
-                    Text::new("SHITSTORM 2126"),
-                    ui_font(&assets, 62.0, true),
-                    TextColor(Color::srgb(0.95, 0.72, 0.28)),
-                    TextShadow {
-                        offset: Vec2::new(3.0, 4.0),
-                        color: Color::srgba(0.0, 0.0, 0.0, 0.85),
-                    },
-                ));
-                panel.spawn((
-                    Text::new(ZONE_NAME),
-                    ui_font(&assets, 20.0, false),
-                    TextColor(Color::srgb(0.58, 0.78, 0.82)),
-                ));
-                panel.spawn((
-                    Node {
-                        width: Val::Px(560.0),
-                        height: Val::Px(2.0),
-                        margin: UiRect::vertical(Val::Px(8.0)),
-                        ..default()
-                    },
-                    BackgroundColor(Color::srgba(0.84, 0.69, 0.36, 0.45)),
-                ));
-                panel.spawn((
-                    Text::new(
-                        "THE GRID IS GONE. THE MONSTERS REMAIN.\n\
-                         PICK THROUGH THE RUINS AND KEEP BREATHING.",
-                    ),
-                    ui_font(&assets, 19.0, false),
-                    TextColor(Color::srgb(0.8, 0.84, 0.8)),
-                    TextLayout::justify(Justify::Center),
-                ));
-                panel.spawn((
-                    Text::new(
-                        "WASD / ARROWS  MOVE       SHIFT  SPRINT\n\
-                         MOUSE  AIM + FIRE          1/2  SWITCH WEAPON\n\
-                         R  RELOAD                  CTRL+WHEEL  ZOOM\n\
-                         ESC  PAUSE",
-                    ),
-                    ui_font(&assets, 17.0, false),
-                    TextColor(Color::srgb(0.6, 0.7, 0.7)),
-                    TextLayout::justify(Justify::Center),
-                ));
-                panel.spawn((
-                    Text::new("PRESS ENTER TO WALK OUT"),
-                    ui_font(&assets, 26.0, true),
-                    TextColor(Color::srgb(1.0, 0.86, 0.4)),
-                    TextShadow {
-                        offset: Vec2::new(2.0, 3.0),
-                        color: Color::srgba(0.0, 0.0, 0.0, 0.8),
-                    },
-                ));
-            });
-        });
-}
-
-fn menu_input(keys: Res<ButtonInput<KeyCode>>, mut next_state: ResMut<NextState<GameState>>) {
-    if keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::Space) {
-        next_state.set(GameState::Playing);
-    }
 }
 
 fn reset_paused(mut paused: ResMut<Paused>) {
@@ -569,8 +465,8 @@ fn spawn_hud(mut commands: Commands, assets: Res<GameAssets>) {
                     position_type: PositionType::Absolute,
                     left: Val::Px(0.0),
                     top: Val::Px(0.0),
-                    width: Val::Px(15.0),
-                    height: Val::Px(15.0),
+                    width: Val::Px(25.0),
+                    height: Val::Px(25.0),
                     ..default()
                 },
                 ImageNode::new(assets.crosshair.clone()),
@@ -854,12 +750,79 @@ fn sync_cursor(
 fn toggle_pause(
     keys: Res<ButtonInput<KeyCode>>,
     mut paused: ResMut<Paused>,
-    mut app_exit: MessageWriter<AppExit>,
+    mut next_state: ResMut<NextState<GameState>>,
+    mut mouse: ResMut<ButtonInput<MouseButton>>,
 ) {
-    if paused.0 && keys.just_pressed(KeyCode::KeyQ) {
-        app_exit.write(AppExit::Success);
-    } else if keys.just_pressed(KeyCode::Escape) {
-        paused.0 = !paused.0;
+    if !paused.0 && keys.just_pressed(KeyCode::Escape) {
+        paused.0 = true;
+    } else if paused.0
+        && (keys.just_pressed(KeyCode::Escape)
+            || keys.just_pressed(KeyCode::Enter)
+            || keys.just_pressed(KeyCode::Space))
+    {
+        apply_pause_action(
+            PauseAction::Resume,
+            &mut paused,
+            &mut next_state,
+            &mut mouse,
+        );
+    } else if paused.0 && keys.just_pressed(KeyCode::KeyQ) {
+        apply_pause_action(
+            PauseAction::QuitToMenu,
+            &mut paused,
+            &mut next_state,
+            &mut mouse,
+        );
+    }
+}
+
+fn pause_button_action(
+    buttons: Query<(&Interaction, &PauseAction), (Changed<Interaction>, With<Button>)>,
+    mut paused: ResMut<Paused>,
+    mut next_state: ResMut<NextState<GameState>>,
+    mut mouse: ResMut<ButtonInput<MouseButton>>,
+) {
+    for (interaction, action) in &buttons {
+        if *interaction == Interaction::Pressed {
+            apply_pause_action(*action, &mut paused, &mut next_state, &mut mouse);
+        }
+    }
+}
+
+fn apply_pause_action(
+    action: PauseAction,
+    paused: &mut Paused,
+    next_state: &mut NextState<GameState>,
+    mouse: &mut ButtonInput<MouseButton>,
+) {
+    mouse.reset(MouseButton::Left);
+    match action {
+        PauseAction::Resume => paused.0 = false,
+        PauseAction::QuitToMenu => {
+            paused.0 = false;
+            next_state.set(GameState::Menu);
+        }
+    }
+}
+
+fn style_pause_buttons(
+    mut buttons: Query<(&Interaction, &mut BackgroundColor, &mut BorderColor), With<PauseAction>>,
+) {
+    for (interaction, mut background, mut border) in &mut buttons {
+        let hovered = *interaction == Interaction::Hovered;
+        let pressed = *interaction == Interaction::Pressed;
+        *background = BackgroundColor(if pressed {
+            Color::srgba(0.35, 0.25, 0.08, 0.9)
+        } else if hovered {
+            Color::srgba(0.2, 0.17, 0.08, 0.9)
+        } else {
+            Color::srgba(0.02, 0.03, 0.03, 0.82)
+        });
+        *border = BorderColor::all(if hovered || pressed {
+            Color::srgba(1.0, 0.82, 0.35, 0.95)
+        } else {
+            Color::srgba(0.65, 0.64, 0.55, 0.75)
+        });
     }
 }
 
@@ -899,9 +862,53 @@ fn sync_pause_overlay(
                         color: Color::srgba(0.0, 0.0, 0.0, 0.8),
                     },
                 ));
+                parent
+                    .spawn((
+                        Button,
+                        Node {
+                            width: Val::Px(300.0),
+                            height: Val::Px(48.0),
+                            align_items: AlignItems::Center,
+                            justify_content: JustifyContent::Center,
+                            border: UiRect::all(Val::Px(1.0)),
+                            ..default()
+                        },
+                        BackgroundColor(Color::srgba(0.02, 0.03, 0.03, 0.82)),
+                        BorderColor::all(Color::srgba(0.65, 0.64, 0.55, 0.75)),
+                        PauseAction::Resume,
+                    ))
+                    .with_children(|button| {
+                        button.spawn((
+                            Text::new("RESUME"),
+                            ui_font(&assets, 22.0, true),
+                            TextColor(Color::srgb(0.9, 0.87, 0.77)),
+                        ));
+                    });
+                parent
+                    .spawn((
+                        Button,
+                        Node {
+                            width: Val::Px(300.0),
+                            height: Val::Px(48.0),
+                            align_items: AlignItems::Center,
+                            justify_content: JustifyContent::Center,
+                            border: UiRect::all(Val::Px(1.0)),
+                            ..default()
+                        },
+                        BackgroundColor(Color::srgba(0.02, 0.03, 0.03, 0.82)),
+                        BorderColor::all(Color::srgba(0.65, 0.64, 0.55, 0.75)),
+                        PauseAction::QuitToMenu,
+                    ))
+                    .with_children(|button| {
+                        button.spawn((
+                            Text::new("QUIT TO MENU"),
+                            ui_font(&assets, 22.0, true),
+                            TextColor(Color::srgb(0.9, 0.87, 0.77)),
+                        ));
+                    });
                 parent.spawn((
-                    Text::new("ESC  RESUME     Q  QUIT"),
-                    ui_font(&assets, 18.0, false),
+                    Text::new("ESC / ENTER  RESUME     Q  TITLE MENU"),
+                    ui_font(&assets, 16.0, false),
                     TextColor(Color::srgb(0.75, 0.8, 0.8)),
                 ));
             });
@@ -987,3 +994,7 @@ fn game_over_input(keys: Res<ButtonInput<KeyCode>>, mut next_state: ResMut<NextS
         next_state.set(GameState::Menu);
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/pause.rs"]
+mod tests;

@@ -12,6 +12,7 @@ const PIXEL_SCALE: f32 = 3.0;
 const VIEW_SCALE: f32 = 1.0 / PIXEL_SCALE;
 const MAX_VIEW_SCALE: f32 = VIEW_SCALE * 1.5;
 const ZOOM_SENSITIVITY: f32 = 0.12;
+const SCREEN_SHAKE_MAX_OFFSET: f32 = 3.0;
 
 /// Z of the camera entity itself. The night overlay is a child, so its
 /// local Z is `Z_DARK - CAMERA_Z` to land on the world `Z_DARK` layer.
@@ -183,13 +184,17 @@ fn camera_shake(
         return;
     };
 
-    let strength = shake.trauma * shake.trauma * 6.0;
-    shake.trauma = (shake.trauma - time.delta_secs() * 2.2).max(0.0);
+    let strength = screen_shake_strength(shake.trauma);
+    shake.trauma = (shake.trauma - time.delta_secs() * 3.0).max(0.0);
 
     let offset = Vec2::new(fastrand::f32() * 2.0 - 1.0, fastrand::f32() * 2.0 - 1.0) * strength;
 
     camera_transform.translation.x = camera_rig.base.x + offset.x;
     camera_transform.translation.y = camera_rig.base.y + offset.y;
+}
+
+fn screen_shake_strength(trauma: f32) -> f32 {
+    trauma.clamp(0.0, 1.0) * SCREEN_SHAKE_MAX_OFFSET
 }
 
 #[cfg(test)]

@@ -10,6 +10,7 @@ mod enemy;
 mod fx;
 mod healthbar;
 mod logfile;
+mod menu;
 mod player;
 mod states;
 mod turret;
@@ -117,6 +118,7 @@ fn main() {
             enemy::EnemyPlugin,
             combat::CombatPlugin,
             turret::TurretPlugin,
+            menu::MenuPlugin,
             ui::UiPlugin,
             debug::DebugPlugin,
         ))

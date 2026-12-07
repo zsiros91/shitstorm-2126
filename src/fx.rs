@@ -18,7 +18,7 @@ pub struct ScreenShake {
 
 impl ScreenShake {
     pub fn add(&mut self, amount: f32) {
-        self.trauma = (self.trauma + amount).clamp(0.0, 1.0);
+        self.trauma = self.trauma.hypot(amount).clamp(0.0, 1.0);
     }
 }
 

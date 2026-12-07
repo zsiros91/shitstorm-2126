@@ -51,6 +51,8 @@ const MONSTER_ATTACK_START: usize = MONSTER_WALK_FRAME_COUNT;
 const MONSTER_IDLE_FRAME_STEP: f32 = 0.45;
 const MONSTER_WALK_FRAME_STEP: f32 = 0.12;
 const MONSTER_ATTACK_FRAME_STEP: f32 = 0.06;
+const ENEMY_KNOCKBACK_DECAY: f32 = 7.0;
+const ENEMY_MAX_KNOCKBACK_SPEED: f32 = 420.0;
 
 fn monster_atlas_index(state: EnemyAnimationState, elapsed: f32) -> usize {
     let (row, frame) = match state {
@@ -93,6 +95,14 @@ pub struct Enemy {
     pub attack_cooldown: f32,
     pub ranged: bool,
     pub bullet_speed: f32,
+    pub knockback_velocity: Vec2,
+}
+
+impl Enemy {
+    pub fn apply_knockback(&mut self, impulse: Vec2) {
+        self.knockback_velocity =
+            (self.knockback_velocity + impulse).clamp_length_max(ENEMY_MAX_KNOCKBACK_SPEED);
+    }
 }
 
 #[derive(Resource, Default)]
@@ -120,7 +130,7 @@ impl Default for EnemySpawner {
             interval: 2.6,
             min_interval: 0.75,
             wave_size: 5,
-            max_alive: 30,
+            max_alive: 50,
             elapsed: 0.0,
         }
     }
@@ -245,6 +255,7 @@ pub fn spawn_enemy(
                 attack_cooldown: fastrand::f32() * attack_interval,
                 ranged,
                 bullet_speed,
+                knockback_velocity: Vec2::ZERO,
             },
             Health::new(base_hp),
             Collider::circle(radius),
@@ -371,22 +382,21 @@ fn spawn_edge_enemies(
     };
     let player_position = player_transform.translation.xy();
     let alive_count = alive.iter().count();
+    let dt = time.delta_secs();
 
-    spawner.elapsed += time.delta_secs();
-    spawner.timer -= time.delta_secs();
+    spawner.elapsed += dt;
 
     // ramp: interval shrinks toward the floor as the run goes on
     let ramp = (spawner.elapsed / 90.0).clamp(0.0, 1.0);
     let interval = spawner.interval + (spawner.min_interval - spawner.interval) * ramp;
 
-    if spawner.timer > 0.0 {
+    if !advance_wave_timer(&mut spawner.timer, dt, interval) {
         return;
     }
     let batch_size = spawn_batch_size(spawner.wave_size, alive_count, spawner.max_alive);
     if batch_size == 0 {
         return;
     }
-    spawner.timer = interval;
 
     for _ in 0..batch_size {
         // Spawn on an edge, but never right on top of the player.
@@ -398,13 +408,23 @@ fn spawn_edge_enemies(
             position = random_edge_point(&arena, 40.0);
         }
 
-        let kind = if fastrand::f32() < 0.2 {
+        let kind = if fastrand::f32() < 0.1 {
             EnemyKind::FloatingMonster
         } else {
             EnemyKind::MonsterSoldier
         };
         spawn_enemy(&mut commands, &assets, kind, position);
     }
+}
+
+fn advance_wave_timer(timer: &mut f32, dt: f32, interval: f32) -> bool {
+    *timer -= dt;
+    if *timer > 0.0 {
+        return false;
+    }
+
+    *timer = interval;
+    true
 }
 
 fn spawn_batch_size(wave_size: usize, alive_count: usize, max_alive: usize) -> usize {
@@ -549,8 +569,10 @@ fn enemy_ai(
             }
         }
 
+        let movement = steered + enemy.knockback_velocity;
         let mut next_position =
-            move_circle_with_collisions(position, steered * dt, radius, &static_colliders);
+            move_circle_with_collisions(position, movement * dt, radius, &static_colliders);
+        enemy.knockback_velocity *= (-ENEMY_KNOCKBACK_DECAY * dt).exp();
 
         for &(other_entity, other_position, other_radius) in list {
             if other_entity == entity {
@@ -586,14 +608,14 @@ fn enemy_ai(
         // facing: aim at the player when engaged, else face movement
         let face_angle = if can_see && center_distance < enemy.attack_range * 1.4 {
             to_player.y.atan2(to_player.x)
-        } else if steered.length_squared() > 1.0 {
-            steered.y.atan2(steered.x)
+        } else if movement.length_squared() > 1.0 {
+            movement.y.atan2(movement.x)
         } else {
             to_player.y.atan2(to_player.x)
         };
         walk.dir = dir_from_angle(face_angle);
 
-        let moving = steered.length_squared() > 100.0;
+        let moving = movement.length_squared() > 100.0;
         if enemy.kind == EnemyKind::MonsterSoldier {
             if animation.state == EnemyAnimationState::Attacking {
                 animation.elapsed += dt;
@@ -730,6 +752,7 @@ fn fire_floating_monster(
         Bullet {
             damage,
             radius: 7.0,
+            knockback: 0.0,
             friendly: false,
         },
         Lifetime(range / speed),

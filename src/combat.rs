@@ -59,9 +59,48 @@ pub struct Lifetime(pub f32);
 pub struct Bullet {
     pub damage: f32,
     pub radius: f32,
+    pub knockback: f32,
     /// Friendly rounds hit enemies and turrets, and can intercept hostile blasts.
     pub friendly: bool,
 }
+
+#[derive(Component, Debug)]
+pub struct BulletPenetration {
+    remaining: u8,
+    damage_scale: f32,
+    hit_targets: Vec<Entity>,
+}
+
+impl BulletPenetration {
+    pub(crate) fn new(additional_targets: u8) -> Self {
+        Self {
+            remaining: additional_targets,
+            damage_scale: 1.0,
+            hit_targets: Vec::new(),
+        }
+    }
+
+    fn has_hit(&self, target: Entity) -> bool {
+        self.hit_targets.contains(&target)
+    }
+
+    fn damage_scale(&self) -> f32 {
+        self.damage_scale
+    }
+
+    fn continue_after_hit(&mut self, target: Entity) -> bool {
+        if self.remaining == 0 || self.has_hit(target) {
+            return false;
+        }
+
+        self.hit_targets.push(target);
+        self.remaining -= 1;
+        self.damage_scale *= BULLET_PENETRATION_DAMAGE_SCALE;
+        true
+    }
+}
+
+const BULLET_PENETRATION_DAMAGE_SCALE: f32 = 0.7;
 
 #[derive(Component, Clone, Copy, Debug, Default)]
 pub struct BlastProjectile;
@@ -221,14 +260,15 @@ pub fn bullet_collision(
     time: Res<Time>,
     mut commands: Commands,
     assets: Res<crate::assets::GameAssets>,
-    bullets: Query<(
+    mut bullets: Query<(
         Entity,
         &Transform,
         &Velocity,
         &Bullet,
         Option<&BlastProjectile>,
+        Option<&mut BulletPenetration>,
     )>,
-    enemies: Query<(Entity, &Transform, &Collider), With<Enemy>>,
+    mut enemies: Query<(Entity, &Transform, &Collider, &mut Enemy), With<Enemy>>,
     turrets: Query<(Entity, &Transform, &Collider), With<Turret>>,
     players: Query<(Entity, &Transform, &Hurtbox), (With<Player>, Without<Bullet>)>,
     blast_targets: Query<(Entity, &Transform, &Bullet, &BlastProjectile)>,
@@ -258,7 +298,7 @@ pub fn bullet_collision(
             .obstacles
             .insert(None, transform.translation.xy(), collider.0);
     }
-    for (entity, transform, collider) in &enemies {
+    for (entity, transform, collider, _) in &mut enemies {
         spatial_index
             .enemies
             .insert(Some(entity), transform.translation.xy(), *collider);
@@ -285,7 +325,9 @@ pub fn bullet_collision(
     }
 
     let mut detonated_blasts = std::collections::HashSet::new();
-    for (bullet_entity, bullet_tf, velocity, bullet, blast_projectile) in &bullets {
+    for (bullet_entity, bullet_tf, velocity, bullet, blast_projectile, mut penetration) in
+        &mut bullets
+    {
         if detonated_blasts.contains(&bullet_entity) {
             continue;
         }
@@ -316,124 +358,111 @@ pub fn bullet_collision(
                 }
             });
 
-        let mut nearest_target = None;
-        if bullet.friendly {
-            spatial_index
-                .enemies
-                .for_segment_candidates(start, end, bullet.radius, |target| {
-                    let radius = target.collider.radius() + bullet.radius;
-                    if let Some(hit_t) = segment_circle_toi(start, end, target.position, radius) {
-                        if let Some(entity) = target.entity {
+        loop {
+            let mut nearest_target = None;
+            if bullet.friendly {
+                spatial_index
+                    .enemies
+                    .for_segment_candidates(start, end, bullet.radius, |target| {
+                        let Some(entity) = target.entity else {
+                            return;
+                        };
+                        if penetration
+                            .as_ref()
+                            .is_some_and(|state| state.has_hit(entity))
+                        {
+                            return;
+                        }
+
+                        let radius = target.collider.radius() + bullet.radius;
+                        if let Some(hit_t) = segment_circle_toi(start, end, target.position, radius)
+                        {
                             consider_projectile_target(
                                 &mut nearest_target,
                                 hit_t,
                                 ProjectileTarget::Damageable(entity),
                             );
                         }
-                    }
-                });
-            spatial_index
-                .blasts
-                .for_segment_candidates(start, end, bullet.radius, |target| {
-                    if let Some(entity) = target.entity
-                        && let Some(hit_t) = blast_projectile_toi(
+                    });
+                spatial_index
+                    .blasts
+                    .for_segment_candidates(start, end, bullet.radius, |target| {
+                        if let Some(entity) = target.entity
+                            && let Some(hit_t) = blast_projectile_toi(
+                                start,
+                                end,
+                                target.position,
+                                target.collider.radius(),
+                                bullet.radius,
+                            )
+                        {
+                            consider_projectile_target(
+                                &mut nearest_target,
+                                hit_t,
+                                ProjectileTarget::Blast(entity),
+                            );
+                        }
+                    });
+            } else {
+                spatial_index
+                    .players
+                    .for_segment_candidates(start, end, bullet.radius, |target| {
+                        if let Some(hit_t) = segment_hurtbox_toi(
                             start,
                             end,
                             target.position,
-                            target.collider.radius(),
+                            Hurtbox(target.collider),
                             bullet.radius,
-                        )
-                    {
-                        consider_projectile_target(
-                            &mut nearest_target,
-                            hit_t,
-                            ProjectileTarget::Blast(entity),
-                        );
-                    }
-                });
-        } else {
-            spatial_index
-                .players
-                .for_segment_candidates(start, end, bullet.radius, |target| {
-                    if let Some(hit_t) = segment_hurtbox_toi(
-                        start,
-                        end,
-                        target.position,
-                        Hurtbox(target.collider),
-                        bullet.radius,
-                    ) {
-                        if let Some(entity) = target.entity {
+                        ) {
+                            if let Some(entity) = target.entity {
+                                consider_projectile_target(
+                                    &mut nearest_target,
+                                    hit_t,
+                                    ProjectileTarget::Damageable(entity),
+                                );
+                            }
+                        }
+                    });
+                spatial_index
+                    .turrets
+                    .for_segment_candidates(start, end, bullet.radius, |target| {
+                        let radius = target.collider.radius() + bullet.radius;
+                        if let Some(hit_t) = segment_circle_toi(start, end, target.position, radius)
+                            && let Some(entity) = target.entity
+                        {
                             consider_projectile_target(
                                 &mut nearest_target,
                                 hit_t,
-                                ProjectileTarget::Damageable(entity),
+                                ProjectileTarget::Turret(entity),
                             );
                         }
-                    }
-                });
-            spatial_index
-                .turrets
-                .for_segment_candidates(start, end, bullet.radius, |target| {
-                    let radius = target.collider.radius() + bullet.radius;
-                    if let Some(hit_t) = segment_circle_toi(start, end, target.position, radius)
-                        && let Some(entity) = target.entity
-                    {
-                        consider_projectile_target(
-                            &mut nearest_target,
-                            hit_t,
-                            ProjectileTarget::Turret(entity),
-                        );
-                    }
-                });
-        }
-
-        if let Some((hit_t, target)) = nearest_target
-            .filter(|(target_t, _)| target_precedes_obstacle(*target_t, nearest_obstacle))
-        {
-            let hit_position = start.lerp(end, hit_t);
-            match target {
-                ProjectileTarget::Blast(target_blast) => {
-                    commands.entity(bullet_entity).despawn();
-                    if detonated_blasts.insert(target_blast)
-                        && let Ok((_, _, blast_bullet, _)) = blast_targets.get(target_blast)
-                    {
-                        detonate_blast(
-                            &mut commands,
-                            target_blast,
-                            hit_position,
-                            blast_bullet.damage,
-                            &turrets,
-                            &mut damage,
-                            &mut blast_detonated,
-                        );
-                    }
-                    shake.add(0.02);
-                }
-                ProjectileTarget::Turret(_) if is_blast => {
-                    detonate_blast(
-                        &mut commands,
-                        bullet_entity,
-                        hit_position,
-                        bullet.damage,
-                        &turrets,
-                        &mut damage,
-                        &mut blast_detonated,
-                    );
-                    shake.add(0.02);
-                }
-                ProjectileTarget::Damageable(target) => {
-                    damage.write(Damage {
-                        target,
-                        amount: bullet.damage,
                     });
-                    if bullet.friendly {
-                        spawn_impact(&mut commands, &assets, hit_position);
-                        spawn_hit_marker(&mut commands, &assets, hit_position);
+            }
+
+            if let Some((hit_t, target)) = nearest_target
+                .filter(|(target_t, _)| target_precedes_obstacle(*target_t, nearest_obstacle))
+            {
+                let hit_position = start.lerp(end, hit_t);
+                match target {
+                    ProjectileTarget::Blast(target_blast) => {
+                        commands.entity(bullet_entity).despawn();
+                        if detonated_blasts.insert(target_blast)
+                            && let Ok((_, _, blast_bullet, _)) = blast_targets.get(target_blast)
+                        {
+                            detonate_blast(
+                                &mut commands,
+                                target_blast,
+                                hit_position,
+                                blast_bullet.damage,
+                                &turrets,
+                                &mut damage,
+                                &mut blast_detonated,
+                            );
+                        }
                         shake.add(0.02);
-                    } else {
-                        shake.add(0.06);
+                        break;
                     }
-                    if is_blast {
+                    ProjectileTarget::Turret(_) if is_blast => {
                         detonate_blast(
                             &mut commands,
                             bullet_entity,
@@ -443,33 +472,87 @@ pub fn bullet_collision(
                             &mut damage,
                             &mut blast_detonated,
                         );
-                    } else {
+                        shake.add(0.02);
+                        break;
+                    }
+                    ProjectileTarget::Damageable(target) => {
+                        let is_enemy = if bullet.friendly {
+                            if let Ok((_, _, _, mut enemy)) = enemies.get_mut(target) {
+                                enemy.apply_knockback(
+                                    velocity.0.normalize_or_zero() * bullet.knockback,
+                                );
+                                true
+                            } else {
+                                false
+                            }
+                        } else {
+                            false
+                        };
+                        let damage_scale = penetration
+                            .as_ref()
+                            .map_or(1.0, |state| state.damage_scale());
+                        damage.write(Damage {
+                            target,
+                            amount: bullet.damage * damage_scale,
+                        });
+                        if bullet.friendly {
+                            spawn_impact(&mut commands, &assets, hit_position);
+                            spawn_hit_marker(&mut commands, &assets, hit_position);
+                            shake.add(0.02);
+                        } else {
+                            shake.add(0.06);
+                        }
+                        if is_blast {
+                            detonate_blast(
+                                &mut commands,
+                                bullet_entity,
+                                hit_position,
+                                bullet.damage,
+                                &turrets,
+                                &mut damage,
+                                &mut blast_detonated,
+                            );
+                            break;
+                        }
+
+                        let continues = is_enemy
+                            && penetration
+                                .as_deref_mut()
+                                .is_some_and(|state| state.continue_after_hit(target));
+                        if continues {
+                            continue;
+                        }
                         commands.entity(bullet_entity).despawn();
+                        break;
+                    }
+                    ProjectileTarget::Turret(target_turret) => {
+                        damage.write(Damage {
+                            target: target_turret,
+                            amount: bullet.damage,
+                        });
+                        commands.entity(bullet_entity).despawn();
+                        break;
                     }
                 }
-                ProjectileTarget::Turret(target_turret) => {
-                    damage.write(Damage {
-                        target: target_turret,
-                        amount: bullet.damage,
-                    });
+            } else if let Some(hit_t) = nearest_obstacle {
+                let hit_position = start.lerp(end, hit_t);
+                if is_blast {
+                    detonate_blast(
+                        &mut commands,
+                        bullet_entity,
+                        hit_position,
+                        bullet.damage,
+                        &turrets,
+                        &mut damage,
+                        &mut blast_detonated,
+                    );
+                } else {
+                    spawn_impact(&mut commands, &assets, hit_position);
                     commands.entity(bullet_entity).despawn();
                 }
-            }
-        } else if let Some(hit_t) = nearest_obstacle {
-            let hit_position = start.lerp(end, hit_t);
-            if is_blast {
-                detonate_blast(
-                    &mut commands,
-                    bullet_entity,
-                    hit_position,
-                    bullet.damage,
-                    &turrets,
-                    &mut damage,
-                    &mut blast_detonated,
-                );
+                break;
             } else {
-                spawn_impact(&mut commands, &assets, hit_position);
-                commands.entity(bullet_entity).despawn();
+                break;
             }
         }
     }

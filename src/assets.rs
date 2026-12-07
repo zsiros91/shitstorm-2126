@@ -67,7 +67,6 @@ pub struct GameAssets {
     pub icon_health: Handle<Image>,
     pub icon_stamina: Handle<Image>,
     pub icon_ammo: Handle<Image>,
-    pub portrait: Handle<Image>,
 
     pub font: Handle<Font>,
     pub font_bold: Handle<Font>,
@@ -230,7 +229,6 @@ impl FromWorld for GameAssets {
             icon_health: load("sprites/icon_health.png"),
             icon_stamina: load("sprites/icon_stamina.png"),
             icon_ammo: load("sprites/icon_ammo.png"),
-            portrait: load("sprites/portrait.png"),
 
             font: assets.load::<Font>("fonts/Silkscreen-Regular.ttf"),
             font_bold: assets.load::<Font>("fonts/Silkscreen-Bold.ttf"),

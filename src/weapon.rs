@@ -44,6 +44,10 @@ pub struct Weapon {
     pub damage: f32,
     pub bullet_radius: f32,
     pub bullet_speed: f32,
+    /// Number of additional enemies a round can pass through.
+    pub penetration: u8,
+    /// Impulse velocity applied to an enemy on impact.
+    pub knockback: f32,
     /// Distance from the player origin to the barrel tip, in world units.
     pub muzzle_offset: f32,
     pub fire_interval: f32,
@@ -69,6 +73,8 @@ impl Weapon {
             damage: 22.0,
             bullet_radius: 4.0,
             bullet_speed: 940.0,
+            penetration: 2,
+            knockback: 180.0,
             muzzle_offset: 23.0,
             fire_interval: 0.11,
             cooldown: 0.0,
@@ -103,6 +109,8 @@ impl Weapon {
                 self.damage = 22.0;
                 self.bullet_radius = 4.0;
                 self.bullet_speed = 940.0;
+                self.penetration = 2;
+                self.knockback = 180.0;
                 self.muzzle_offset = 23.0;
                 self.fire_interval = 0.11;
                 self.mag_size = G36_MAG_SIZE;
@@ -116,6 +124,8 @@ impl Weapon {
                 self.damage = 4.5;
                 self.bullet_radius = 2.0;
                 self.bullet_speed = 760.0;
+                self.penetration = 0;
+                self.knockback = 28.0;
                 self.muzzle_offset = 22.0;
                 self.fire_interval = 0.3;
                 self.mag_size = AA12_MAG_SIZE;
@@ -129,6 +139,8 @@ impl Weapon {
                 self.damage = 12.0;
                 self.bullet_radius = 3.0;
                 self.bullet_speed = 900.0;
+                self.penetration = 1;
+                self.knockback = 100.0;
                 self.muzzle_offset = 22.0;
                 self.fire_interval = 0.055;
                 self.mag_size = KRISS_VECTOR_MAG_SIZE;
@@ -271,8 +283,10 @@ fn player_fire(
             Bullet {
                 damage: weapon.damage,
                 radius: weapon.bullet_radius,
+                knockback: weapon.knockback,
                 friendly: true,
             },
+            crate::combat::BulletPenetration::new(weapon.penetration),
             Lifetime(weapon.range / weapon.bullet_speed),
             DespawnOnExit(GameState::Playing),
         ));
