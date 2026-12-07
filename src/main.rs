@@ -8,13 +8,16 @@ mod combat;
 mod debug;
 mod enemy;
 mod fx;
+mod gameplay;
 mod healthbar;
 mod logfile;
 mod menu;
+mod modes;
 mod player;
 mod states;
 mod turret;
 mod ui;
+mod ui_theme;
 mod weapon;
 
 use bevy::log::LogPlugin;
@@ -97,6 +100,7 @@ fn main() {
             Update,
             (
                 GameSet::Input,
+                GameSet::Director,
                 GameSet::Ai,
                 GameSet::Movement,
                 GameSet::Combat,
@@ -106,6 +110,7 @@ fn main() {
                 .chain(),
         )
         .add_plugins((
+            gameplay::GameplayPlugin,
             assets::GameAssetsPlugin,
             fx::FxPlugin,
             camera::CameraPlugin,
@@ -116,6 +121,7 @@ fn main() {
             player::PlayerPlugin,
             weapon::WeaponPlugin,
             enemy::EnemyPlugin,
+            modes::ModesPlugin,
             combat::CombatPlugin,
             turret::TurretPlugin,
             menu::MenuPlugin,

@@ -1,35 +1,10 @@
 use super::{
-    Enemy, EnemyAnimationState, EnemyKind, EnemyPath, EnemySpawner, NavMesh, advance_wave_timer,
-    effective_attack_distance, floating_monster_atlas_index, monster_atlas_index, path_direction,
-    spawn_batch_size,
+    Enemy, EnemyAnimationState, EnemyKind, EnemyPath, NavMesh, effective_attack_distance,
+    floating_monster_atlas_index, monster_atlas_index, path_direction,
 };
 use crate::collision::Collider;
 use crate::combat::Hurtbox;
 use bevy::prelude::{Vec2, default};
-
-#[test]
-fn enemies_are_enabled_by_default() {
-    let spawner = EnemySpawner::default();
-    assert!(spawner.enabled);
-    assert_eq!(spawner.wave_size, 5);
-    assert_eq!(spawner.max_alive, 50);
-}
-
-#[test]
-fn spawn_batch_fills_but_never_exceeds_the_alive_cap() {
-    assert_eq!(spawn_batch_size(100, 0, 100), 100);
-    assert_eq!(spawn_batch_size(100, 95, 100), 5);
-    assert_eq!(spawn_batch_size(100, 100, 100), 0);
-}
-
-#[test]
-fn capped_swarm_resets_its_timer_instead_of_refilling_immediately() {
-    let mut timer = 0.0;
-    assert_eq!(spawn_batch_size(5, 50, 50), 0);
-    assert!(advance_wave_timer(&mut timer, 0.1, 0.75));
-    assert_eq!(timer, 0.75);
-    assert!(!advance_wave_timer(&mut timer, 0.1, 0.75));
-}
 
 #[test]
 fn enemy_knockback_accumulates_and_is_capped() {

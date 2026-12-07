@@ -14,6 +14,7 @@ pub struct Paused(pub bool);
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum GameSet {
     Input,
+    Director,
     Ai,
     Movement,
     Combat,

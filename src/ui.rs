@@ -1,12 +1,15 @@
 use bevy::prelude::*;
-use bevy::sprite::{BorderRect, TextureSlicer};
 use bevy::window::{CursorOptions, PrimaryWindow};
 
 use crate::assets::GameAssets;
 use crate::combat::{EnemyKilled, Health};
 use crate::enemy::Enemy;
+use crate::gameplay::ObjectiveStatus;
 use crate::player::{Player, Stamina};
 use crate::states::{GameSet, GameState, Paused, gameplay_active};
+use crate::ui_theme::{
+    BUTTON_BACKGROUND, BUTTON_BORDER, TEXT_MUTED, TEXT_PRIMARY, framed_image, style_button, ui_font,
+};
 use crate::weapon::Weapon;
 
 pub const ZONE_NAME: &str = "DUSTWIND JUNCTION";
@@ -19,17 +22,39 @@ enum HudText {
     WeaponName,
     Hostiles,
     Kills,
+    Objective,
     Hint,
 }
 
 #[derive(Component)]
 struct PauseOverlay;
 
-#[derive(Component, Clone, Copy)]
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 enum PauseAction {
     Resume,
     QuitToMenu,
 }
+
+impl PauseAction {
+    const COUNT: usize = 2;
+
+    fn order(self) -> usize {
+        match self {
+            Self::Resume => 0,
+            Self::QuitToMenu => 1,
+        }
+    }
+
+    fn from_order(order: usize) -> Self {
+        match order {
+            1 => Self::QuitToMenu,
+            _ => Self::Resume,
+        }
+    }
+}
+
+#[derive(Resource, Default)]
+struct PauseSelection(usize);
 
 /// Vertical vitals bar; `kind` picks which stat drives the fill.
 #[derive(Component, Clone, Copy)]
@@ -70,17 +95,32 @@ pub struct UiPlugin;
 impl Plugin for UiPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<RunStats>()
+            .init_resource::<PauseSelection>()
             .add_systems(
                 OnEnter(GameState::Playing),
-                (spawn_hud, reset_paused, reset_stats).chain(),
+                (
+                    spawn_hud,
+                    reset_paused,
+                    reset_stats,
+                    reset_pause_selection,
+                    reset_mouse_input,
+                )
+                    .chain(),
             )
             .add_systems(
                 Update,
                 (
                     toggle_pause.run_if(in_state(GameState::Playing)),
+                    pause_menu_input
+                        .run_if(in_state(GameState::Playing))
+                        .run_if(paused_active),
                     sync_pause_overlay.run_if(in_state(GameState::Playing)),
-                    pause_button_action.run_if(in_state(GameState::Playing)),
-                    style_pause_buttons.run_if(in_state(GameState::Playing)),
+                    pause_button_action
+                        .run_if(in_state(GameState::Playing))
+                        .run_if(paused_active),
+                    style_pause_buttons
+                        .run_if(in_state(GameState::Playing))
+                        .run_if(paused_active),
                     update_hud.in_set(GameSet::Ui).run_if(gameplay_active),
                     move_crosshair.run_if(in_state(GameState::Playing)),
                     count_kills.in_set(GameSet::Ui).run_if(gameplay_active),
@@ -102,23 +142,16 @@ impl Plugin for UiPlugin {
     }
 }
 
-fn framed_image(image: Handle<Image>, border: f32) -> ImageNode {
-    ImageNode {
-        image,
-        image_mode: NodeImageMode::Sliced(TextureSlicer {
-            border: BorderRect::all(border),
-            ..default()
-        }),
-        ..default()
-    }
+fn reset_pause_selection(mut selection: ResMut<PauseSelection>) {
+    selection.0 = 0;
 }
 
-pub(crate) fn ui_font(assets: &GameAssets, size: f32, bold: bool) -> TextFont {
-    TextFont::from_font_size(size).with_font(if bold {
-        assets.font_bold.clone()
-    } else {
-        assets.font.clone()
-    })
+fn reset_mouse_input(mut mouse: ResMut<ButtonInput<MouseButton>>) {
+    mouse.reset_all();
+}
+
+fn paused_active(paused: Res<Paused>) -> bool {
+    paused.0
 }
 
 /// True when a viewport point sits on one of the fixed HUD panels
@@ -186,6 +219,22 @@ fn spawn_hud(mut commands: Commands, assets: Res<GameAssets>) {
                 ui_font(&assets, 12.0, true),
                 TextColor(Color::srgb(0.9, 0.62, 0.3)),
                 HudText::Kills,
+            ));
+            root.spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Px(17.0),
+                    top: Val::Px(78.0),
+                    ..default()
+                },
+                Text::new(""),
+                ui_font(&assets, 12.0, true),
+                TextColor(Color::srgb(0.95, 0.78, 0.38)),
+                TextShadow {
+                    offset: Vec2::new(1.0, 1.0),
+                    color: Color::srgba(0.0, 0.0, 0.0, 0.85),
+                },
+                HudText::Objective,
             ));
 
             // -------------------------------------------------------------
@@ -566,6 +615,7 @@ fn update_hud(
     assets: Res<GameAssets>,
     player: Query<(&Health, &Stamina, &Weapon), With<Player>>,
     enemies: Query<(), With<Enemy>>,
+    objective: Res<ObjectiveStatus>,
     stats: Res<RunStats>,
     mut texts: Query<(&mut Text, &HudText)>,
     mut widgets: Query<(
@@ -657,6 +707,11 @@ fn update_hud(
             HudText::WeaponName => text.0 = weapon.kind.hud_label().to_string(),
             HudText::Hostiles => text.0 = format!("HOSTILES {}", hostiles),
             HudText::Kills => text.0 = format!("KILLS {}", stats.kills),
+            HudText::Objective => {
+                if text.0 != objective.text {
+                    text.0.clone_from(&objective.text);
+                }
+            }
             HudText::Hint => {}
         }
     }
@@ -750,23 +805,48 @@ fn sync_cursor(
 fn toggle_pause(
     keys: Res<ButtonInput<KeyCode>>,
     mut paused: ResMut<Paused>,
+    mut selection: ResMut<PauseSelection>,
     mut next_state: ResMut<NextState<GameState>>,
     mut mouse: ResMut<ButtonInput<MouseButton>>,
 ) {
-    if !paused.0 && keys.just_pressed(KeyCode::Escape) {
-        paused.0 = true;
-    } else if paused.0
-        && (keys.just_pressed(KeyCode::Escape)
-            || keys.just_pressed(KeyCode::Enter)
-            || keys.just_pressed(KeyCode::Space))
-    {
+    if !keys.just_pressed(KeyCode::Escape) {
+        return;
+    }
+
+    if paused.0 {
         apply_pause_action(
             PauseAction::Resume,
             &mut paused,
             &mut next_state,
             &mut mouse,
         );
-    } else if paused.0 && keys.just_pressed(KeyCode::KeyQ) {
+    } else {
+        paused.0 = true;
+        selection.0 = 0;
+    }
+}
+
+fn pause_menu_input(
+    keys: Res<ButtonInput<KeyCode>>,
+    mut selection: ResMut<PauseSelection>,
+    mut paused: ResMut<Paused>,
+    mut next_state: ResMut<NextState<GameState>>,
+    mut mouse: ResMut<ButtonInput<MouseButton>>,
+) {
+    if keys.just_pressed(KeyCode::ArrowUp) || keys.just_pressed(KeyCode::KeyW) {
+        selection.0 = (selection.0 + PauseAction::COUNT - 1) % PauseAction::COUNT;
+    } else if keys.just_pressed(KeyCode::ArrowDown) || keys.just_pressed(KeyCode::KeyS) {
+        selection.0 = (selection.0 + 1) % PauseAction::COUNT;
+    }
+
+    if keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::Space) {
+        apply_pause_action(
+            PauseAction::from_order(selection.0),
+            &mut paused,
+            &mut next_state,
+            &mut mouse,
+        );
+    } else if keys.just_pressed(KeyCode::KeyQ) {
         apply_pause_action(
             PauseAction::QuitToMenu,
             &mut paused,
@@ -778,12 +858,14 @@ fn toggle_pause(
 
 fn pause_button_action(
     buttons: Query<(&Interaction, &PauseAction), (Changed<Interaction>, With<Button>)>,
+    mut selection: ResMut<PauseSelection>,
     mut paused: ResMut<Paused>,
     mut next_state: ResMut<NextState<GameState>>,
     mut mouse: ResMut<ButtonInput<MouseButton>>,
 ) {
     for (interaction, action) in &buttons {
         if *interaction == Interaction::Pressed {
+            selection.0 = action.order();
             apply_pause_action(*action, &mut paused, &mut next_state, &mut mouse);
         }
     }
@@ -806,23 +888,26 @@ fn apply_pause_action(
 }
 
 fn style_pause_buttons(
-    mut buttons: Query<(&Interaction, &mut BackgroundColor, &mut BorderColor), With<PauseAction>>,
+    selection: Res<PauseSelection>,
+    mut buttons: Query<(
+        &Interaction,
+        &PauseAction,
+        &mut BackgroundColor,
+        &mut BorderColor,
+    )>,
 ) {
-    for (interaction, mut background, mut border) in &mut buttons {
+    for (interaction, action, mut background, mut border) in &mut buttons {
+        let selected = action.order() == selection.0;
         let hovered = *interaction == Interaction::Hovered;
         let pressed = *interaction == Interaction::Pressed;
-        *background = BackgroundColor(if pressed {
-            Color::srgba(0.35, 0.25, 0.08, 0.9)
-        } else if hovered {
-            Color::srgba(0.2, 0.17, 0.08, 0.9)
-        } else {
-            Color::srgba(0.02, 0.03, 0.03, 0.82)
-        });
-        *border = BorderColor::all(if hovered || pressed {
-            Color::srgba(1.0, 0.82, 0.35, 0.95)
-        } else {
-            Color::srgba(0.65, 0.64, 0.55, 0.75)
-        });
+
+        style_button(
+            &mut background,
+            &mut border,
+            selected || hovered,
+            pressed,
+            false,
+        );
     }
 }
 
@@ -873,15 +958,15 @@ fn sync_pause_overlay(
                             border: UiRect::all(Val::Px(1.0)),
                             ..default()
                         },
-                        BackgroundColor(Color::srgba(0.02, 0.03, 0.03, 0.82)),
-                        BorderColor::all(Color::srgba(0.65, 0.64, 0.55, 0.75)),
+                        BackgroundColor(BUTTON_BACKGROUND),
+                        BorderColor::all(BUTTON_BORDER),
                         PauseAction::Resume,
                     ))
                     .with_children(|button| {
                         button.spawn((
                             Text::new("RESUME"),
                             ui_font(&assets, 22.0, true),
-                            TextColor(Color::srgb(0.9, 0.87, 0.77)),
+                            TextColor(TEXT_PRIMARY),
                         ));
                     });
                 parent
@@ -895,21 +980,21 @@ fn sync_pause_overlay(
                             border: UiRect::all(Val::Px(1.0)),
                             ..default()
                         },
-                        BackgroundColor(Color::srgba(0.02, 0.03, 0.03, 0.82)),
-                        BorderColor::all(Color::srgba(0.65, 0.64, 0.55, 0.75)),
+                        BackgroundColor(BUTTON_BACKGROUND),
+                        BorderColor::all(BUTTON_BORDER),
                         PauseAction::QuitToMenu,
                     ))
                     .with_children(|button| {
                         button.spawn((
                             Text::new("QUIT TO MENU"),
                             ui_font(&assets, 22.0, true),
-                            TextColor(Color::srgb(0.9, 0.87, 0.77)),
+                            TextColor(TEXT_PRIMARY),
                         ));
                     });
                 parent.spawn((
-                    Text::new("ESC / ENTER  RESUME     Q  TITLE MENU"),
-                    ui_font(&assets, 16.0, false),
-                    TextColor(Color::srgb(0.75, 0.8, 0.8)),
+                    Text::new("UP / DOWN  SELECT     ENTER  ACTIVATE     ESC  RESUME     Q  TITLE"),
+                    ui_font(&assets, 15.0, false),
+                    TextColor(TEXT_MUTED),
                 ));
             });
     } else if !paused.0 {

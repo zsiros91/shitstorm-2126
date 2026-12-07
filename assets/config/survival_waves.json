@@ -1,0 +1,176 @@
+{
+  "schema_version": 1,
+  "initial_delay_seconds": 5.0,
+  "waves": [
+    {
+      "number": 1, "size": 56, "max_alive": 36, "rest_after_seconds": 60.0,
+      "subwaves": [
+        { "delay_seconds": 0.0, "spawn_interval_seconds": 0.45, "monsters": [{ "type": "monster_soldier", "count": 32 }, { "type": "floating_monster", "count": 9 }] },
+        { "delay_seconds": 12.0, "spawn_interval_seconds": 0.33, "monsters": [{ "type": "monster_soldier", "count": 9 }, { "type": "floating_monster", "count": 6 }] }
+      ]
+    },
+    {
+      "number": 2, "size": 62, "max_alive": 44, "rest_after_seconds": 60.0,
+      "subwaves": [
+        { "delay_seconds": 0.0, "spawn_interval_seconds": 0.43, "monsters": [{ "type": "monster_soldier", "count": 35 }, { "type": "floating_monster", "count": 9 }] },
+        { "delay_seconds": 14.0, "spawn_interval_seconds": 0.31, "monsters": [{ "type": "monster_soldier", "count": 9 }, { "type": "floating_monster", "count": 9 }] }
+      ]
+    },
+    {
+      "number": 3, "size": 75, "max_alive": 51, "rest_after_seconds": 60.0,
+      "subwaves": [
+        { "delay_seconds": 0.0, "spawn_interval_seconds": 0.41, "monsters": [{ "type": "monster_soldier", "count": 35 }, { "type": "floating_monster", "count": 13 }] },
+        { "delay_seconds": 16.0, "spawn_interval_seconds": 0.29, "monsters": [{ "type": "monster_soldier", "count": 13 }, { "type": "floating_monster", "count": 14 }] }
+      ]
+    },
+    {
+      "number": 4, "size": 83, "max_alive": 59, "rest_after_seconds": 60.0,
+      "subwaves": [
+        { "delay_seconds": 0.0, "spawn_interval_seconds": 0.41, "monsters": [{ "type": "monster_soldier", "count": 41 }, { "type": "floating_monster", "count": 14 }] },
+        { "delay_seconds": 18.0, "spawn_interval_seconds": 0.29, "monsters": [{ "type": "monster_soldier", "count": 14 }, { "type": "floating_monster", "count": 14 }] }
+      ]
+    },
+    {
+      "number": 5, "size": 93, "max_alive": 66, "rest_after_seconds": 60.0,
+      "subwaves": [
+        { "delay_seconds": 0.0, "spawn_interval_seconds": 0.39, "monsters": [{ "type": "monster_soldier", "count": 44 }, { "type": "floating_monster", "count": 13 }] },
+        { "delay_seconds": 20.0, "spawn_interval_seconds": 0.27, "monsters": [{ "type": "monster_soldier", "count": 13 }, { "type": "floating_monster", "count": 23 }] }
+      ]
+    },
+    {
+      "number": 6, "size": 111, "max_alive": 72, "rest_after_seconds": 60.0,
+      "subwaves": [
+        { "delay_seconds": 0.0, "spawn_interval_seconds": 0.38, "monsters": [{ "type": "monster_soldier", "count": 44 }, { "type": "floating_monster", "count": 16 }] },
+        { "delay_seconds": 22.0, "spawn_interval_seconds": 0.26, "monsters": [{ "type": "monster_soldier", "count": 16 }, { "type": "floating_monster", "count": 23 }] },
+        { "delay_seconds": 30.0, "spawn_interval_seconds": 0.26, "monsters": [{ "type": "monster_soldier", "count": 7 }, { "type": "floating_monster", "count": 5 }] }
+      ]
+    },
+    {
+      "number": 7, "size": 121, "max_alive": 80, "rest_after_seconds": 60.0,
+      "subwaves": [
+        { "delay_seconds": 0.0, "spawn_interval_seconds": 0.37, "monsters": [{ "type": "monster_soldier", "count": 49 }, { "type": "floating_monster", "count": 16 }] },
+        { "delay_seconds": 24.0, "spawn_interval_seconds": 0.25, "monsters": [{ "type": "monster_soldier", "count": 16 }, { "type": "floating_monster", "count": 27 }] },
+        { "delay_seconds": 32.0, "spawn_interval_seconds": 0.25, "monsters": [{ "type": "monster_soldier", "count": 8 }, { "type": "floating_monster", "count": 5 }] }
+      ]
+    },
+    {
+      "number": 8, "size": 132, "max_alive": 87, "rest_after_seconds": 60.0,
+      "subwaves": [
+        { "delay_seconds": 0.0, "spawn_interval_seconds": 0.36, "monsters": [{ "type": "monster_soldier", "count": 53 }, { "type": "floating_monster", "count": 16 }] },
+        { "delay_seconds": 26.0, "spawn_interval_seconds": 0.24, "monsters": [{ "type": "monster_soldier", "count": 16 }, { "type": "floating_monster", "count": 32 }] },
+        { "delay_seconds": 34.0, "spawn_interval_seconds": 0.24, "monsters": [{ "type": "monster_soldier", "count": 9 }, { "type": "floating_monster", "count": 6 }] }
+      ]
+    },
+    {
+      "number": 9, "size": 139, "max_alive": 90, "rest_after_seconds": 60.0,
+      "subwaves": [
+        { "delay_seconds": 0.0, "spawn_interval_seconds": 0.34, "monsters": [{ "type": "monster_soldier", "count": 53 }, { "type": "floating_monster", "count": 18 }] },
+        { "delay_seconds": 28.0, "spawn_interval_seconds": 0.22, "monsters": [{ "type": "monster_soldier", "count": 18 }, { "type": "floating_monster", "count": 35 }] },
+        { "delay_seconds": 36.0, "spawn_interval_seconds": 0.22, "monsters": [{ "type": "monster_soldier", "count": 9 }, { "type": "floating_monster", "count": 6 }] }
+      ]
+    },
+    {
+      "number": 10, "size": 151, "max_alive": 90, "rest_after_seconds": 60.0,
+      "subwaves": [
+        { "delay_seconds": 0.0, "spawn_interval_seconds": 0.34, "monsters": [{ "type": "monster_soldier", "count": 56 }, { "type": "floating_monster", "count": 18 }] },
+        { "delay_seconds": 30.0, "spawn_interval_seconds": 0.22, "monsters": [{ "type": "monster_soldier", "count": 18 }, { "type": "floating_monster", "count": 42 }] },
+        { "delay_seconds": 38.0, "spawn_interval_seconds": 0.22, "monsters": [{ "type": "monster_soldier", "count": 9 }, { "type": "floating_monster", "count": 8 }] }
+      ]
+    },
+    {
+      "number": 11, "size": 180, "max_alive": 90, "rest_after_seconds": 60.0,
+      "subwaves": [
+        { "delay_seconds": 0.0, "spawn_interval_seconds": 0.32, "monsters": [{ "type": "monster_soldier", "count": 58 }, { "type": "floating_monster", "count": 21 }] },
+        { "delay_seconds": 32.0, "spawn_interval_seconds": 0.20, "monsters": [{ "type": "monster_soldier", "count": 21 }, { "type": "floating_monster", "count": 44 }] },
+        { "delay_seconds": 40.0, "spawn_interval_seconds": 0.20, "monsters": [{ "type": "monster_soldier", "count": 10 }, { "type": "floating_monster", "count": 8 }] },
+        { "delay_seconds": 48.0, "spawn_interval_seconds": 0.20, "monsters": [{ "type": "monster_soldier", "count": 11 }, { "type": "floating_monster", "count": 7 }] }
+      ]
+    },
+    {
+      "number": 12, "size": 191, "max_alive": 90, "rest_after_seconds": 60.0,
+      "subwaves": [
+        { "delay_seconds": 0.0, "spawn_interval_seconds": 0.31, "monsters": [{ "type": "monster_soldier", "count": 60 }, { "type": "floating_monster", "count": 21 }] },
+        { "delay_seconds": 34.0, "spawn_interval_seconds": 0.19, "monsters": [{ "type": "monster_soldier", "count": 21 }, { "type": "floating_monster", "count": 51 }] },
+        { "delay_seconds": 42.0, "spawn_interval_seconds": 0.19, "monsters": [{ "type": "monster_soldier", "count": 10 }, { "type": "floating_monster", "count": 9 }] },
+        { "delay_seconds": 50.0, "spawn_interval_seconds": 0.19, "monsters": [{ "type": "monster_soldier", "count": 11 }, { "type": "floating_monster", "count": 8 }] }
+      ]
+    },
+    {
+      "number": 13, "size": 202, "max_alive": 90, "rest_after_seconds": 60.0,
+      "subwaves": [
+        { "delay_seconds": 0.0, "spawn_interval_seconds": 0.29, "monsters": [{ "type": "monster_soldier", "count": 62 }, { "type": "floating_monster", "count": 21 }] },
+        { "delay_seconds": 36.0, "spawn_interval_seconds": 0.18, "monsters": [{ "type": "monster_soldier", "count": 21 }, { "type": "floating_monster", "count": 58 }] },
+        { "delay_seconds": 44.0, "spawn_interval_seconds": 0.18, "monsters": [{ "type": "monster_soldier", "count": 10 }, { "type": "floating_monster", "count": 10 }] },
+        { "delay_seconds": 52.0, "spawn_interval_seconds": 0.18, "monsters": [{ "type": "monster_soldier", "count": 11 }, { "type": "floating_monster", "count": 9 }] }
+      ]
+    },
+    {
+      "number": 14, "size": 212, "max_alive": 90, "rest_after_seconds": 60.0,
+      "subwaves": [
+        { "delay_seconds": 0.0, "spawn_interval_seconds": 0.29, "monsters": [{ "type": "monster_soldier", "count": 62 }, { "type": "floating_monster", "count": 23 }] },
+        { "delay_seconds": 38.0, "spawn_interval_seconds": 0.17, "monsters": [{ "type": "monster_soldier", "count": 23 }, { "type": "floating_monster", "count": 62 }] },
+        { "delay_seconds": 46.0, "spawn_interval_seconds": 0.17, "monsters": [{ "type": "monster_soldier", "count": 11 }, { "type": "floating_monster", "count": 10 }] },
+        { "delay_seconds": 54.0, "spawn_interval_seconds": 0.17, "monsters": [{ "type": "monster_soldier", "count": 12 }, { "type": "floating_monster", "count": 9 }] }
+      ]
+    },
+    {
+      "number": 15, "size": 224, "max_alive": 90, "rest_after_seconds": 60.0,
+      "subwaves": [
+        { "delay_seconds": 0.0, "spawn_interval_seconds": 0.27, "monsters": [{ "type": "monster_soldier", "count": 67 }, { "type": "floating_monster", "count": 23 }] },
+        { "delay_seconds": 40.0, "spawn_interval_seconds": 0.17, "monsters": [{ "type": "monster_soldier", "count": 23 }, { "type": "floating_monster", "count": 67 }] },
+        { "delay_seconds": 48.0, "spawn_interval_seconds": 0.17, "monsters": [{ "type": "monster_soldier", "count": 11 }, { "type": "floating_monster", "count": 11 }] },
+        { "delay_seconds": 56.0, "spawn_interval_seconds": 0.17, "monsters": [{ "type": "monster_soldier", "count": 12 }, { "type": "floating_monster", "count": 10 }] }
+      ]
+    },
+    {
+      "number": 16, "size": 258, "max_alive": 90, "rest_after_seconds": 60.0,
+      "subwaves": [
+        { "delay_seconds": 0.0, "spawn_interval_seconds": 0.26, "monsters": [{ "type": "monster_soldier", "count": 67 }, { "type": "floating_monster", "count": 23 }] },
+        { "delay_seconds": 42.0, "spawn_interval_seconds": 0.16, "monsters": [{ "type": "monster_soldier", "count": 23 }, { "type": "floating_monster", "count": 76 }] },
+        { "delay_seconds": 50.0, "spawn_interval_seconds": 0.16, "monsters": [{ "type": "monster_soldier", "count": 11 }, { "type": "floating_monster", "count": 12 }] },
+        { "delay_seconds": 58.0, "spawn_interval_seconds": 0.16, "monsters": [{ "type": "monster_soldier", "count": 12 }, { "type": "floating_monster", "count": 11 }] },
+        { "delay_seconds": 66.0, "spawn_interval_seconds": 0.16, "monsters": [{ "type": "monster_soldier", "count": 14 }, { "type": "floating_monster", "count": 9 }] }
+      ]
+    },
+    {
+      "number": 17, "size": 267, "max_alive": 90, "rest_after_seconds": 60.0,
+      "subwaves": [
+        { "delay_seconds": 0.0, "spawn_interval_seconds": 0.25, "monsters": [{ "type": "monster_soldier", "count": 70 }, { "type": "floating_monster", "count": 23 }] },
+        { "delay_seconds": 44.0, "spawn_interval_seconds": 0.15, "monsters": [{ "type": "monster_soldier", "count": 23 }, { "type": "floating_monster", "count": 79 }] },
+        { "delay_seconds": 52.0, "spawn_interval_seconds": 0.15, "monsters": [{ "type": "monster_soldier", "count": 11 }, { "type": "floating_monster", "count": 13 }] },
+        { "delay_seconds": 60.0, "spawn_interval_seconds": 0.15, "monsters": [{ "type": "monster_soldier", "count": 13 }, { "type": "floating_monster", "count": 11 }] },
+        { "delay_seconds": 68.0, "spawn_interval_seconds": 0.15, "monsters": [{ "type": "monster_soldier", "count": 14 }, { "type": "floating_monster", "count": 10 }] }
+      ]
+    },
+    {
+      "number": 18, "size": 279, "max_alive": 90, "rest_after_seconds": 60.0,
+      "subwaves": [
+        { "delay_seconds": 0.0, "spawn_interval_seconds": 0.24, "monsters": [{ "type": "monster_soldier", "count": 70 }, { "type": "floating_monster", "count": 23 }] },
+        { "delay_seconds": 46.0, "spawn_interval_seconds": 0.15, "monsters": [{ "type": "monster_soldier", "count": 23 }, { "type": "floating_monster", "count": 88 }] },
+        { "delay_seconds": 54.0, "spawn_interval_seconds": 0.15, "monsters": [{ "type": "monster_soldier", "count": 11 }, { "type": "floating_monster", "count": 14 }] },
+        { "delay_seconds": 62.0, "spawn_interval_seconds": 0.15, "monsters": [{ "type": "monster_soldier", "count": 13 }, { "type": "floating_monster", "count": 12 }] },
+        { "delay_seconds": 70.0, "spawn_interval_seconds": 0.15, "monsters": [{ "type": "monster_soldier", "count": 14 }, { "type": "floating_monster", "count": 11 }] }
+      ]
+    },
+    {
+      "number": 19, "size": 293, "max_alive": 90, "rest_after_seconds": 60.0,
+      "subwaves": [
+        { "delay_seconds": 0.0, "spawn_interval_seconds": 0.22, "monsters": [{ "type": "monster_soldier", "count": 74 }, { "type": "floating_monster", "count": 25 }] },
+        { "delay_seconds": 48.0, "spawn_interval_seconds": 0.14, "monsters": [{ "type": "monster_soldier", "count": 25 }, { "type": "floating_monster", "count": 91 }] },
+        { "delay_seconds": 56.0, "spawn_interval_seconds": 0.14, "monsters": [{ "type": "monster_soldier", "count": 12 }, { "type": "floating_monster", "count": 14 }] },
+        { "delay_seconds": 64.0, "spawn_interval_seconds": 0.14, "monsters": [{ "type": "monster_soldier", "count": 13 }, { "type": "floating_monster", "count": 13 }] },
+        { "delay_seconds": 72.0, "spawn_interval_seconds": 0.14, "monsters": [{ "type": "monster_soldier", "count": 15 }, { "type": "floating_monster", "count": 11 }] }
+      ]
+    },
+    {
+      "number": 20, "size": 304, "max_alive": 90, "rest_after_seconds": 60.0,
+      "subwaves": [
+        { "delay_seconds": 0.0, "spawn_interval_seconds": 0.22, "monsters": [{ "type": "monster_soldier", "count": 76 }, { "type": "floating_monster", "count": 25 }] },
+        { "delay_seconds": 50.0, "spawn_interval_seconds": 0.14, "monsters": [{ "type": "monster_soldier", "count": 25 }, { "type": "floating_monster", "count": 97 }] },
+        { "delay_seconds": 58.0, "spawn_interval_seconds": 0.14, "monsters": [{ "type": "monster_soldier", "count": 12 }, { "type": "floating_monster", "count": 15 }] },
+        { "delay_seconds": 66.0, "spawn_interval_seconds": 0.14, "monsters": [{ "type": "monster_soldier", "count": 14 }, { "type": "floating_monster", "count": 13 }] },
+        { "delay_seconds": 74.0, "spawn_interval_seconds": 0.14, "monsters": [{ "type": "monster_soldier", "count": 15 }, { "type": "floating_monster", "count": 12 }] }
+      ]
+    }
+  ]
+}

@@ -31,7 +31,7 @@ fn turret_is_placed_beside_the_player() {
     let player_position = Vec2::new(12.0, -8.0);
     let turret_position = turret_position_next_to_player(player_position, 0.0);
 
-    assert!((turret_position.distance(player_position) - 40.0).abs() < 0.001);
+    assert!((turret_position.distance(player_position) - 36.0).abs() < 0.001);
     assert!((turret_position.x - player_position.x).abs() < 0.001);
     assert!((turret_position.y - player_position.y - 36.0).abs() < 0.001);
 }

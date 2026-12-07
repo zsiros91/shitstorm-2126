@@ -19,3 +19,12 @@ fn resuming_clears_the_pause_click_before_gameplay_restarts() {
     assert!(!paused.0);
     assert!(!mouse.pressed(MouseButton::Left));
 }
+
+#[test]
+fn pause_actions_round_trip_through_their_order() {
+    for action in [PauseAction::Resume, PauseAction::QuitToMenu] {
+        assert_eq!(PauseAction::from_order(action.order()), action);
+    }
+    assert_eq!(PauseAction::Resume.order(), 0);
+    assert_eq!(PauseAction::QuitToMenu.order(), PauseAction::COUNT - 1);
+}

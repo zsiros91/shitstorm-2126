@@ -1,6 +1,4 @@
-use bevy::prelude::*;
-
-use crate::arena::{ACTOR_SORT_OFFSET, Arena, Z_BRIGHT, random_edge_point, y_sort};
+use crate::arena::{ACTOR_SORT_OFFSET, Arena, Z_BRIGHT, y_sort};
 use crate::assets::GameAssets;
 use crate::collision::{Collider, StaticCollider, line_blocked, move_circle_with_collisions};
 use crate::combat::{
@@ -10,6 +8,7 @@ use crate::fx::{BlastAnimation, ScreenShake, spawn_burst};
 use crate::healthbar::spawn_health_bar;
 use crate::player::{Player, WalkAnim};
 use crate::states::{GameSet, GameState, gameplay_active};
+use bevy::prelude::*;
 use vleue_navigator::prelude::{ManagedNavMesh, NavMesh, NavMeshStatus};
 
 use std::collections::HashMap;
@@ -110,57 +109,23 @@ pub struct EnemySnapshot {
     pub list: Vec<(Entity, Vec2, f32)>,
 }
 
-/// Waves of edge-spawning raids that tighten over time.
-#[derive(Resource)]
-pub struct EnemySpawner {
-    pub enabled: bool,
-    pub timer: f32,
-    pub interval: f32,
-    pub min_interval: f32,
-    pub wave_size: usize,
-    pub max_alive: usize,
-    pub elapsed: f32,
-}
-
-impl Default for EnemySpawner {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            timer: 1.5,
-            interval: 2.6,
-            min_interval: 0.75,
-            wave_size: 5,
-            max_alive: 50,
-            elapsed: 0.0,
-        }
-    }
-}
-
 pub struct EnemyPlugin;
 
 impl Plugin for EnemyPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<EnemySnapshot>()
-            .init_resource::<EnemySpawner>()
-            .add_systems(OnEnter(GameState::Playing), reset_spawner)
-            .add_systems(
-                Update,
-                (
-                    report_navmesh_status,
-                    spawn_edge_enemies,
-                    snapshot_enemies,
-                    enemy_ai,
-                    animate_enemies,
-                )
-                    .chain()
-                    .in_set(GameSet::Ai)
-                    .run_if(gameplay_active),
-            );
+        app.init_resource::<EnemySnapshot>().add_systems(
+            Update,
+            (
+                report_navmesh_status,
+                snapshot_enemies,
+                enemy_ai,
+                animate_enemies,
+            )
+                .chain()
+                .in_set(GameSet::Ai)
+                .run_if(gameplay_active),
+        );
     }
-}
-
-fn reset_spawner(mut spawner: ResMut<EnemySpawner>) {
-    *spawner = EnemySpawner::default();
 }
 
 fn report_navmesh_status(
@@ -362,73 +327,6 @@ fn dir_from_angle(angle: f32) -> usize {
     } else {
         1
     }
-}
-
-fn spawn_edge_enemies(
-    time: Res<Time>,
-    mut commands: Commands,
-    assets: Res<GameAssets>,
-    arena: Res<Arena>,
-    mut spawner: ResMut<EnemySpawner>,
-    alive: Query<(), With<Enemy>>,
-    player: Query<&Transform, With<Player>>,
-) {
-    if !spawner.enabled {
-        return;
-    }
-
-    let Ok(player_transform) = player.single() else {
-        return;
-    };
-    let player_position = player_transform.translation.xy();
-    let alive_count = alive.iter().count();
-    let dt = time.delta_secs();
-
-    spawner.elapsed += dt;
-
-    // ramp: interval shrinks toward the floor as the run goes on
-    let ramp = (spawner.elapsed / 90.0).clamp(0.0, 1.0);
-    let interval = spawner.interval + (spawner.min_interval - spawner.interval) * ramp;
-
-    if !advance_wave_timer(&mut spawner.timer, dt, interval) {
-        return;
-    }
-    let batch_size = spawn_batch_size(spawner.wave_size, alive_count, spawner.max_alive);
-    if batch_size == 0 {
-        return;
-    }
-
-    for _ in 0..batch_size {
-        // Spawn on an edge, but never right on top of the player.
-        let mut position = random_edge_point(&arena, 40.0);
-        for _ in 0..6 {
-            if position.distance(player_position) > 340.0 {
-                break;
-            }
-            position = random_edge_point(&arena, 40.0);
-        }
-
-        let kind = if fastrand::f32() < 0.1 {
-            EnemyKind::FloatingMonster
-        } else {
-            EnemyKind::MonsterSoldier
-        };
-        spawn_enemy(&mut commands, &assets, kind, position);
-    }
-}
-
-fn advance_wave_timer(timer: &mut f32, dt: f32, interval: f32) -> bool {
-    *timer -= dt;
-    if *timer > 0.0 {
-        return false;
-    }
-
-    *timer = interval;
-    true
-}
-
-fn spawn_batch_size(wave_size: usize, alive_count: usize, max_alive: usize) -> usize {
-    wave_size.min(max_alive.saturating_sub(alive_count))
 }
 
 fn snapshot_enemies(
