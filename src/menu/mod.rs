@@ -3,6 +3,7 @@ use std::net::{IpAddr, SocketAddr, UdpSocket};
 use bevy::prelude::*;
 
 use crate::gameplay::GameMode;
+use crate::session::InviteKey;
 use crate::states::GameState;
 
 mod input;
@@ -18,13 +19,14 @@ pub(super) enum MenuPage {
     Multiplayer,
     Join,
     Host,
-    Lobby,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum MenuField {
     JoinAddress,
+    JoinInviteKey,
     ServerName,
+    HostInviteKey,
     HostAddress,
     HostPort,
 }
@@ -33,22 +35,26 @@ impl MenuField {
     pub(super) fn placeholder(self) -> &'static str {
         match self {
             Self::JoinAddress => "ENTER SERVER IP",
+            Self::JoinInviteKey => "ENTER INVITE KEY",
             Self::ServerName => "ENTER SERVER NAME",
+            Self::HostInviteKey => "ENTER INVITE KEY",
             Self::HostAddress => "LOCAL IP",
             Self::HostPort => "7777",
         }
     }
 
-    fn max_len(self) -> usize {
+    fn max_len(self) -> Option<usize> {
         match self {
-            Self::ServerName => 32,
-            Self::HostPort => 5,
-            Self::JoinAddress | Self::HostAddress => 64,
+            Self::JoinInviteKey | Self::HostInviteKey => None,
+            Self::ServerName => Some(32),
+            Self::HostPort => Some(5),
+            Self::JoinAddress | Self::HostAddress => Some(64),
         }
     }
 
     fn accepts(self, character: char) -> bool {
         match self {
+            Self::JoinInviteKey | Self::HostInviteKey => true,
             Self::JoinAddress | Self::HostAddress => {
                 character.is_ascii_hexdigit() || matches!(character, '.' | ':' | '[' | ']')
             }
@@ -73,7 +79,6 @@ pub(super) enum MenuAction {
     FocusField(MenuField),
     SubmitJoin,
     SubmitHost,
-    LeaveLobby,
 }
 
 impl MenuAction {
@@ -89,7 +94,6 @@ impl MenuAction {
             Self::FocusField(field) => field.placeholder(),
             Self::SubmitJoin => "JOIN",
             Self::SubmitHost => "HOST",
-            Self::LeaveLobby => "BACK TO MENU",
         }
     }
 }
@@ -107,42 +111,13 @@ pub(super) const MULTIPLAYER_ACTIONS: [MenuAction; 3] = [
     MenuAction::BackToMain,
 ];
 
-const JOIN_FIELDS: [MenuField; 1] = [MenuField::JoinAddress];
-const HOST_FIELDS: [MenuField; 3] = [
+const JOIN_FIELDS: [MenuField; 2] = [MenuField::JoinAddress, MenuField::JoinInviteKey];
+const HOST_FIELDS: [MenuField; 4] = [
     MenuField::ServerName,
+    MenuField::HostInviteKey,
     MenuField::HostAddress,
     MenuField::HostPort,
 ];
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum LobbyView {
-    Hosting {
-        server_name: String,
-        endpoint: SocketAddr,
-    },
-    Joining {
-        endpoint: SocketAddr,
-    },
-}
-
-impl LobbyView {
-    pub(super) fn mode(&self) -> &'static str {
-        match self {
-            Self::Hosting { .. } => "HOSTING",
-            Self::Joining { .. } => "JOINING",
-        }
-    }
-
-    pub(super) fn details(&self) -> String {
-        match self {
-            Self::Hosting {
-                server_name,
-                endpoint,
-            } => format!("{server_name}  //  {endpoint}"),
-            Self::Joining { endpoint } => format!("TARGET  {endpoint}"),
-        }
-    }
-}
 
 #[derive(Resource)]
 pub(super) struct MenuState {
@@ -151,10 +126,11 @@ pub(super) struct MenuState {
     pub(super) keyboard_active: bool,
     pub(super) focused: Option<MenuField>,
     pub(super) join_address: String,
+    pub(super) join_invite_key: String,
     pub(super) server_name: String,
+    pub(super) host_invite_key: String,
     pub(super) host_address: String,
     pub(super) host_port: String,
-    pub(super) lobby: Option<LobbyView>,
     pub(super) status: String,
 }
 
@@ -166,10 +142,11 @@ impl Default for MenuState {
             keyboard_active: false,
             focused: None,
             join_address: String::new(),
+            join_invite_key: String::new(),
             server_name: String::new(),
+            host_invite_key: String::new(),
             host_address: String::new(),
             host_port: DEFAULT_PORT.to_string(),
-            lobby: None,
             status: String::new(),
         }
     }
@@ -179,7 +156,9 @@ impl MenuState {
     pub(super) fn field_value(&self, field: MenuField) -> &str {
         match field {
             MenuField::JoinAddress => &self.join_address,
+            MenuField::JoinInviteKey => &self.join_invite_key,
             MenuField::ServerName => &self.server_name,
+            MenuField::HostInviteKey => &self.host_invite_key,
             MenuField::HostAddress => &self.host_address,
             MenuField::HostPort => &self.host_port,
         }
@@ -188,7 +167,9 @@ impl MenuState {
     fn field_value_mut(&mut self, field: MenuField) -> &mut String {
         match field {
             MenuField::JoinAddress => &mut self.join_address,
+            MenuField::JoinInviteKey => &mut self.join_invite_key,
             MenuField::ServerName => &mut self.server_name,
+            MenuField::HostInviteKey => &mut self.host_invite_key,
             MenuField::HostAddress => &mut self.host_address,
             MenuField::HostPort => &mut self.host_port,
         }
@@ -206,8 +187,6 @@ impl MenuState {
 pub(super) enum MenuText {
     Field(MenuField),
     Status(MenuPage),
-    LobbyMode,
-    LobbyDetails,
 }
 
 #[derive(Component, Clone, Copy)]
@@ -217,9 +196,18 @@ pub(super) struct PageAction {
     pub(super) action: MenuAction,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum MenuCommand {
     StartGame(GameMode),
+    Host {
+        server_name: String,
+        endpoint: SocketAddr,
+        invite_key: InviteKey,
+    },
+    Join {
+        endpoint: SocketAddr,
+        invite_key: InviteKey,
+    },
     Exit,
 }
 
@@ -268,7 +256,7 @@ pub(super) fn page_fields(page: MenuPage) -> &'static [MenuField] {
     match page {
         MenuPage::Join => &JOIN_FIELDS,
         MenuPage::Host => &HOST_FIELDS,
-        MenuPage::Main | MenuPage::Multiplayer | MenuPage::Lobby => &[],
+        MenuPage::Main | MenuPage::Multiplayer => &[],
     }
 }
 
@@ -297,7 +285,10 @@ pub(super) fn push_field_char(state: &mut MenuState, field: MenuField, character
     }
 
     let value = state.field_value_mut(field);
-    if value.len() >= field.max_len() {
+    if field
+        .max_len()
+        .is_some_and(|max_len| value.len() >= max_len)
+    {
         return false;
     }
 
@@ -328,12 +319,21 @@ pub(super) fn parse_join_address(input: &str) -> Result<SocketAddr, &'static str
     }
 }
 
-fn validate_host(state: &MenuState) -> Result<(String, SocketAddr), &'static str> {
+pub(super) fn parse_invite_key(input: &str) -> Result<InviteKey, &'static str> {
+    if input.is_empty() {
+        return Err("INVITE KEY CANNOT BE EMPTY");
+    }
+
+    Ok(InviteKey(input.to_string()))
+}
+
+fn validate_host(state: &MenuState) -> Result<(String, SocketAddr, InviteKey), &'static str> {
     let server_name = state.server_name.trim();
     if server_name.is_empty() {
         return Err("ENTER A SERVER NAME");
     }
 
+    let invite_key = parse_invite_key(&state.host_invite_key).map_err(|_| "ENTER AN INVITE KEY")?;
     let ip = state
         .host_address
         .trim()
@@ -348,7 +348,11 @@ fn validate_host(state: &MenuState) -> Result<(String, SocketAddr), &'static str
         return Err("INVALID PORT (1-65535)");
     }
 
-    Ok((server_name.to_string(), SocketAddr::new(ip, port)))
+    Ok((
+        server_name.to_string(),
+        SocketAddr::new(ip, port),
+        invite_key,
+    ))
 }
 
 pub(super) fn activate_menu(state: &mut MenuState, action: MenuAction) -> Option<MenuCommand> {
@@ -388,33 +392,35 @@ pub(super) fn activate_menu(state: &mut MenuState, action: MenuAction) -> Option
             None
         }
         MenuAction::SubmitJoin => {
-            match parse_join_address(&state.join_address) {
-                Ok(endpoint) => {
-                    state.lobby = Some(LobbyView::Joining { endpoint });
-                    state.open(MenuPage::Lobby);
+            let endpoint = match parse_join_address(&state.join_address) {
+                Ok(endpoint) => endpoint,
+                Err(message) => {
+                    state.status = message.to_string();
+                    return None;
                 }
-                Err(message) => state.status = message.to_string(),
-            }
-            None
-        }
-        MenuAction::SubmitHost => {
-            match validate_host(state) {
-                Ok((server_name, endpoint)) => {
-                    state.lobby = Some(LobbyView::Hosting {
-                        server_name,
-                        endpoint,
-                    });
-                    state.open(MenuPage::Lobby);
+            };
+            match parse_invite_key(&state.join_invite_key) {
+                Ok(invite_key) => Some(MenuCommand::Join {
+                    endpoint,
+                    invite_key,
+                }),
+                Err(message) => {
+                    state.status = message.to_string();
+                    None
                 }
-                Err(message) => state.status = message.to_string(),
             }
-            None
         }
-        MenuAction::LeaveLobby => {
-            state.lobby = None;
-            open_main_menu(state);
-            None
-        }
+        MenuAction::SubmitHost => match validate_host(state) {
+            Ok((server_name, endpoint, invite_key)) => Some(MenuCommand::Host {
+                server_name,
+                endpoint,
+                invite_key,
+            }),
+            Err(message) => {
+                state.status = message.to_string();
+                None
+            }
+        },
     }
 }
 
@@ -423,10 +429,6 @@ pub(super) fn go_back(state: &mut MenuState) {
         MenuPage::Main => {}
         MenuPage::Multiplayer => open_main_menu(state),
         MenuPage::Join | MenuPage::Host => state.open(MenuPage::Multiplayer),
-        MenuPage::Lobby => {
-            state.lobby = None;
-            open_main_menu(state);
-        }
     }
 }
 
@@ -443,7 +445,7 @@ impl MenuPage {
         match self {
             Self::Main => "SELECT A MODE",
             Self::Multiplayer => "CHOOSE HOW TO PLAY",
-            Self::Join | Self::Host | Self::Lobby => "",
+            Self::Join | Self::Host => "",
         }
     }
 }

@@ -3,8 +3,10 @@ use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 
 use crate::arena::{Arena, Z_DARK};
+use crate::combat::Dead;
 use crate::fx::ScreenShake;
-use crate::player::Player;
+use crate::player::{Player, PlayerOwner};
+use crate::session::SessionState;
 use crate::states::{GameSet, gameplay_active};
 
 /// Set to 4.0 to try 4x pixel scaling while retaining nearest-neighbor filtering.
@@ -141,10 +143,16 @@ fn camera_follow(
         (&Camera, &GlobalTransform, &Projection),
         (Without<Player>, Without<OffscreenRenderCamera>),
     >,
-    player: Query<&Transform, (With<Player>, Without<Camera2d>)>,
+    players: Query<(&Transform, &PlayerOwner), (With<Player>, Without<Dead>, Without<Camera2d>)>,
+    session: Res<SessionState>,
     mut rig: Query<&mut CameraRig, (With<Camera2d>, Without<OffscreenRenderCamera>)>,
 ) {
-    let Ok(player_transform) = player.single() else {
+    let player_transform = players
+        .iter()
+        .find(|(_, owner)| owner.0 == session.local_slot)
+        .or_else(|| players.iter().next())
+        .map(|(transform, _)| transform);
+    let Some(player_transform) = player_transform else {
         return;
     };
     let Ok(mut camera_rig) = rig.single_mut() else {

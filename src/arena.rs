@@ -12,6 +12,7 @@ pub const MAP_W: i32 = 64;
 pub const MAP_H: i32 = 48;
 pub const HALF: Vec2 = Vec2::new(MAP_W as f32 * TILE * 0.5, MAP_H as f32 * TILE * 0.5);
 pub const PLAYER_SPAWN: Vec2 = Vec2::new(-16.0, -204.0);
+pub const PLAYER_SPAWNS: [Vec2; 2] = [PLAYER_SPAWN, Vec2::new(16.0, -204.0)];
 
 // z layers ---------------------------------------------------------------
 pub const Z_DECAL: f32 = 0.5;

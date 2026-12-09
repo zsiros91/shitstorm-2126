@@ -32,7 +32,6 @@ pub(super) fn spawn_menu(mut commands: Commands, assets: Res<GameAssets>) {
         spawn_multiplayer_page(root, &assets);
         spawn_join_page(root, &assets);
         spawn_host_page(root, &assets);
-        spawn_lobby_page(root, &assets);
     });
 }
 
@@ -68,12 +67,14 @@ fn spawn_join_page(root: &mut ChildSpawnerCommands, assets: &GameAssets) {
             spawn_title(panel, assets, "JOIN GAME", 36.0);
             spawn_section_label(panel, assets, "SERVER IP ADDRESS");
             spawn_field_button(panel, assets, MenuPage::Join, 0, MenuField::JoinAddress);
-            spawn_action_button(panel, assets, MenuPage::Join, 1, MenuAction::SubmitJoin);
+            spawn_section_label(panel, assets, "INVITE KEY FROM HOST");
+            spawn_field_button(panel, assets, MenuPage::Join, 1, MenuField::JoinInviteKey);
+            spawn_action_button(panel, assets, MenuPage::Join, 2, MenuAction::SubmitJoin);
             spawn_action_button(
                 panel,
                 assets,
                 MenuPage::Join,
-                2,
+                3,
                 MenuAction::BackToMultiplayer,
             );
             spawn_status(panel, assets, MenuPage::Join);
@@ -91,46 +92,22 @@ fn spawn_host_page(root: &mut ChildSpawnerCommands, assets: &GameAssets) {
             spawn_title(panel, assets, "HOST GAME", 36.0);
             spawn_section_label(panel, assets, "SERVER NAME");
             spawn_field_button(panel, assets, MenuPage::Host, 0, MenuField::ServerName);
+            spawn_section_label(panel, assets, "INVITE KEY");
+            spawn_field_button(panel, assets, MenuPage::Host, 1, MenuField::HostInviteKey);
             spawn_section_label(panel, assets, "SERVER IP ADDRESS");
-            spawn_field_button(panel, assets, MenuPage::Host, 1, MenuField::HostAddress);
+            spawn_field_button(panel, assets, MenuPage::Host, 2, MenuField::HostAddress);
             spawn_section_label(panel, assets, "SERVER PORT");
-            spawn_field_button(panel, assets, MenuPage::Host, 2, MenuField::HostPort);
-            spawn_action_button(panel, assets, MenuPage::Host, 3, MenuAction::SubmitHost);
+            spawn_field_button(panel, assets, MenuPage::Host, 3, MenuField::HostPort);
+            spawn_action_button(panel, assets, MenuPage::Host, 4, MenuAction::SubmitHost);
             spawn_action_button(
                 panel,
                 assets,
                 MenuPage::Host,
-                4,
+                5,
                 MenuAction::BackToMultiplayer,
             );
             spawn_status(panel, assets, MenuPage::Host);
             spawn_hint(panel, assets, "TAB  FIELD      ENTER  HOST      ESC  BACK");
-        });
-}
-
-fn spawn_lobby_page(root: &mut ChildSpawnerCommands, assets: &GameAssets) {
-    root.spawn(page_panel(assets, MenuPage::Lobby))
-        .with_children(|panel| {
-            spawn_title(panel, assets, "LOBBY", 36.0);
-            panel.spawn((
-                Text::new(""),
-                ui_font(assets, 22.0, true),
-                TextColor(TEXT_INFO),
-                MenuText::LobbyMode,
-            ));
-            panel.spawn((
-                Text::new(""),
-                ui_font(assets, 16.0, false),
-                TextColor(TEXT_PRIMARY),
-                MenuText::LobbyDetails,
-            ));
-            spawn_notice(
-                panel,
-                assets,
-                "ONLINE SESSIONS ARE NOT AVAILABLE IN THIS BUILD",
-            );
-            spawn_action_button(panel, assets, MenuPage::Lobby, 0, MenuAction::LeaveLobby);
-            spawn_hint(panel, assets, "ESC  BACK TO MENU");
         });
 }
 
@@ -143,7 +120,7 @@ fn page_panel(assets: &GameAssets, page: MenuPage) -> impl Bundle {
                 Display::None
             },
             width: Val::Px(720.0),
-            height: Val::Px(540.0),
+            height: Val::Px(if page == MenuPage::Host { 640.0 } else { 540.0 }),
             flex_direction: FlexDirection::Column,
             align_items: AlignItems::Center,
             justify_content: JustifyContent::Center,
@@ -201,14 +178,6 @@ fn spawn_hint(parent: &mut ChildSpawnerCommands, assets: &GameAssets, hint: &str
         ui_font(assets, 13.0, false),
         TextColor(TEXT_MUTED),
         TextLayout::justify(Justify::Center),
-    ));
-}
-
-fn spawn_notice(parent: &mut ChildSpawnerCommands, assets: &GameAssets, notice: &str) {
-    parent.spawn((
-        Text::new(notice),
-        ui_font(assets, 14.0, false),
-        TextColor(TEXT_INFO),
     ));
 }
 
@@ -294,7 +263,15 @@ fn spawn_field_button(
         .with_children(|button| {
             button.spawn((
                 Text::new(field.placeholder()),
-                ui_font(assets, 18.0, false),
+                ui_font(
+                    assets,
+                    if matches!(field, MenuField::JoinInviteKey | MenuField::HostInviteKey) {
+                        11.0
+                    } else {
+                        18.0
+                    },
+                    false,
+                ),
                 TextColor(TEXT_MUTED),
                 MenuText::Field(field),
             ));

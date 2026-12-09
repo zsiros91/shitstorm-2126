@@ -2,6 +2,7 @@ use bevy::camera::visibility::RenderLayers;
 use bevy::camera::{ClearColorConfig, RenderTarget};
 use bevy::prelude::*;
 use bevy::render::render_resource::TextureFormat;
+use serde::{Deserialize, Serialize};
 
 use crate::arena::{Z_BRIGHT, Z_DECAL};
 use crate::assets::GameAssets;
@@ -19,6 +20,201 @@ pub struct ScreenShake {
 impl ScreenShake {
     pub fn add(&mut self, amount: f32) {
         self.trauma = self.trauma.hypot(amount).clamp(0.0, 1.0);
+    }
+}
+
+/// Cosmetic world event sent from the host to clients.
+///
+/// These events never drive gameplay; they only reproduce the effects the
+/// host already spawns locally.
+#[derive(Message, Clone, Debug, Serialize, Deserialize)]
+pub enum FxEvent {
+    MuzzleFlash {
+        position: Vec2,
+        angle: f32,
+        color: [f32; 4],
+        size: f32,
+    },
+    Casing {
+        position: Vec2,
+        rotation: f32,
+        velocity: Vec2,
+        life: f32,
+    },
+    Impact {
+        position: Vec2,
+    },
+    HitMarker {
+        position: Vec2,
+    },
+    Burst {
+        position: Vec2,
+        color: [f32; 4],
+        count: u8,
+        speed: f32,
+        size: f32,
+    },
+    Blood {
+        position: Vec2,
+    },
+    Dust {
+        position: Vec2,
+    },
+    Blast {
+        position: Vec2,
+    },
+    Shake {
+        amount: f32,
+    },
+}
+
+impl FxEvent {
+    pub fn muzzle_flash(position: Vec2, angle: f32, color: Color, size: f32) -> Self {
+        Self::MuzzleFlash {
+            position,
+            angle,
+            color: color_to_array(color),
+            size,
+        }
+    }
+
+    pub fn casing(position: Vec2, rotation: f32, velocity: Vec2, life: f32) -> Self {
+        Self::Casing {
+            position,
+            rotation,
+            velocity,
+            life,
+        }
+    }
+
+    pub fn burst(position: Vec2, color: Color, count: usize, speed: f32, size: f32) -> Self {
+        Self::Burst {
+            position,
+            color: color_to_array(color),
+            count: count.min(u8::MAX as usize) as u8,
+            speed,
+            size,
+        }
+    }
+
+    pub fn blood(position: Vec2) -> Self {
+        Self::Blood { position }
+    }
+
+    pub fn impact(position: Vec2) -> Self {
+        Self::Impact { position }
+    }
+
+    pub fn hit_marker(position: Vec2) -> Self {
+        Self::HitMarker { position }
+    }
+
+    pub fn dust(position: Vec2) -> Self {
+        Self::Dust { position }
+    }
+
+    pub fn blast(position: Vec2) -> Self {
+        Self::Blast { position }
+    }
+
+    pub fn shake(amount: f32) -> Self {
+        Self::Shake { amount }
+    }
+}
+
+/// Effects spawned by authoritative gameplay this frame.
+#[derive(Resource, Default)]
+pub struct FxOutbox {
+    pub events: Vec<FxEvent>,
+}
+
+impl FxOutbox {
+    pub fn add(&mut self, event: FxEvent) {
+        self.events.push(event);
+    }
+}
+
+/// Effects received from the host, consumed by the client view.
+#[derive(Resource, Default)]
+pub struct FxInbox {
+    pub events: Vec<FxEvent>,
+}
+
+fn color_to_array(color: Color) -> [f32; 4] {
+    let color = color.to_srgba();
+    [color.red, color.green, color.blue, color.alpha]
+}
+
+fn color_from_array(color: [f32; 4]) -> Color {
+    Color::srgba(color[0], color[1], color[2], color[3])
+}
+
+/// Spawn a cosmetic effect that came from the host.
+pub fn apply_fx_event(
+    commands: &mut Commands,
+    assets: &GameAssets,
+    shake: &mut ScreenShake,
+    event: FxEvent,
+) {
+    match event {
+        FxEvent::MuzzleFlash {
+            position,
+            angle,
+            color,
+            size,
+        } => {
+            commands.spawn((
+                Sprite {
+                    image: assets.muzzle_flash.clone(),
+                    custom_size: Some(Vec2::splat(size)),
+                    color: color_from_array(color),
+                    ..default()
+                },
+                Transform::from_xyz(position.x, position.y, Z_BRIGHT + 1.0)
+                    .with_rotation(Quat::from_rotation_z(angle)),
+                FadeOut {
+                    timer: 0.05,
+                    duration: 0.05,
+                },
+                DespawnOnExit(GameState::Playing),
+            ));
+        }
+        FxEvent::Casing {
+            position,
+            rotation,
+            velocity,
+            life,
+        } => {
+            spawn_casing(
+                commands,
+                assets.casing.clone(),
+                position,
+                rotation,
+                velocity,
+                life,
+            );
+        }
+        FxEvent::Impact { position } => spawn_impact(commands, assets, position),
+        FxEvent::HitMarker { position } => spawn_hit_marker(commands, assets, position),
+        FxEvent::Burst {
+            position,
+            color,
+            count,
+            speed,
+            size,
+        } => spawn_burst(
+            commands,
+            assets,
+            position,
+            color_from_array(color),
+            count as usize,
+            speed,
+            size,
+        ),
+        FxEvent::Blood { position } => spawn_blood(commands, assets, position),
+        FxEvent::Dust { position } => spawn_dust(commands, assets, position),
+        FxEvent::Blast { position } => spawn_blast_explosion(commands, assets, position),
+        FxEvent::Shake { amount } => shake.add(amount),
     }
 }
 
@@ -100,19 +296,22 @@ pub struct FxPlugin;
 
 impl Plugin for FxPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<ScreenShake>().add_systems(
-            Update,
-            (
-                enemy_death_fx,
-                update_particles,
-                fade_effects,
-                apply_blast_detonations,
-                animate_blasts,
-            )
-                .chain()
-                .in_set(GameSet::Effects)
-                .run_if(gameplay_active),
-        );
+        app.init_resource::<ScreenShake>()
+            .init_resource::<FxOutbox>()
+            .init_resource::<FxInbox>()
+            .add_systems(
+                Update,
+                (
+                    enemy_death_fx,
+                    update_particles,
+                    fade_effects,
+                    apply_blast_detonations,
+                    animate_blasts,
+                )
+                    .chain()
+                    .in_set(GameSet::Effects)
+                    .run_if(gameplay_active),
+            );
     }
 }
 
@@ -177,6 +376,47 @@ pub fn spawn_impact(commands: &mut Commands, assets: &GameAssets, position: Vec2
             DespawnOnExit(GameState::Playing),
         ));
     }
+}
+
+/// Brief hit confirmation tick shown where a player round landed.
+pub fn spawn_hit_marker(commands: &mut Commands, assets: &GameAssets, position: Vec2) {
+    commands.spawn((
+        Sprite {
+            image: assets.hit_marker.clone(),
+            custom_size: Some(Vec2::splat(18.0)),
+            color: Color::srgb(1.0, 0.12, 0.12),
+            ..default()
+        },
+        Transform::from_xyz(position.x, position.y, Z_BRIGHT + 3.0),
+        FadeOut {
+            timer: 0.28,
+            duration: 0.28,
+        },
+        DespawnOnExit(GameState::Playing),
+    ));
+}
+
+/// Explosion animation for a blast that detonated on the host.
+pub fn spawn_blast_explosion(commands: &mut Commands, assets: &GameAssets, position: Vec2) {
+    let animation = BlastAnimation {
+        phase: BlastPhase::Exploding,
+        elapsed: 0.0,
+        frame: 0,
+    };
+    commands.spawn((
+        Sprite {
+            image: assets.blast_sprite_sheet.clone(),
+            texture_atlas: Some(TextureAtlas {
+                layout: assets.blast_sprite_atlas.clone(),
+                index: animation.atlas_index(),
+            }),
+            custom_size: Some(Vec2::splat(18.0)),
+            ..default()
+        },
+        Transform::from_xyz(position.x, position.y, Z_BRIGHT),
+        animation,
+        DespawnOnExit(GameState::Playing),
+    ));
 }
 
 /// Red droplets + a lingering ground pool.
@@ -341,18 +581,14 @@ fn enemy_death_fx(
     mut commands: Commands,
     assets: Res<GameAssets>,
     mut shake: ResMut<ScreenShake>,
+    mut fx: ResMut<FxOutbox>,
 ) {
     for kill in kills.read() {
-        spawn_burst(
-            &mut commands,
-            &assets,
-            kill.position,
-            Color::srgb(0.78, 0.16, 0.13),
-            6,
-            120.0,
-            4.0,
-        );
+        let color = Color::srgb(0.78, 0.16, 0.13);
+        spawn_burst(&mut commands, &assets, kill.position, color, 6, 120.0, 4.0);
         shake.add(0.08);
+        fx.add(FxEvent::burst(kill.position, color, 6, 120.0, 4.0));
+        fx.add(FxEvent::shake(0.08));
     }
 }
 

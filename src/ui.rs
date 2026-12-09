@@ -2,15 +2,16 @@ use bevy::prelude::*;
 use bevy::window::{CursorOptions, PrimaryWindow};
 
 use crate::assets::GameAssets;
-use crate::combat::{EnemyKilled, Health};
-use crate::enemy::Enemy;
-use crate::gameplay::ObjectiveStatus;
-use crate::player::{Player, Stamina};
-use crate::states::{GameSet, GameState, Paused, gameplay_active};
+use crate::combat::{Dead, EnemyKilled, Health};
+use crate::enemy::EnemyVisual;
+use crate::gameplay::{MatchStats, ObjectiveStatus};
+use crate::player::{Player, PlayerOwner, Stamina};
+use crate::session::{SessionState, authority_active};
+use crate::states::{GameSet, GameState, InputCaptureBlocked, Paused, gameplay_active};
 use crate::ui_theme::{
     BUTTON_BACKGROUND, BUTTON_BORDER, TEXT_MUTED, TEXT_PRIMARY, framed_image, style_button, ui_font,
 };
-use crate::weapon::Weapon;
+use crate::weapon::WeaponState;
 
 pub const ZONE_NAME: &str = "DUSTWIND JUNCTION";
 
@@ -23,6 +24,7 @@ enum HudText {
     Hostiles,
     Kills,
     Objective,
+    Network,
     Hint,
 }
 
@@ -86,22 +88,22 @@ struct DamageFlash {
 }
 
 #[derive(Resource, Default)]
-struct RunStats {
-    kills: u32,
-}
+struct LeavePrompt(bool);
 
 pub struct UiPlugin;
 
 impl Plugin for UiPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<RunStats>()
+        app.init_resource::<LeavePrompt>()
             .init_resource::<PauseSelection>()
+            .init_resource::<InputCaptureBlocked>()
             .add_systems(
                 OnEnter(GameState::Playing),
                 (
                     spawn_hud,
                     reset_paused,
-                    reset_stats,
+                    reset_leave_prompt,
+                    reset_stats.run_if(authority_active),
                     reset_pause_selection,
                     reset_mouse_input,
                 )
@@ -113,19 +115,20 @@ impl Plugin for UiPlugin {
                     toggle_pause.run_if(in_state(GameState::Playing)),
                     pause_menu_input
                         .run_if(in_state(GameState::Playing))
-                        .run_if(paused_active),
+                        .run_if(overlay_active),
                     sync_pause_overlay.run_if(in_state(GameState::Playing)),
                     pause_button_action
                         .run_if(in_state(GameState::Playing))
-                        .run_if(paused_active),
+                        .run_if(overlay_active),
                     style_pause_buttons
                         .run_if(in_state(GameState::Playing))
-                        .run_if(paused_active),
+                        .run_if(overlay_active),
                     update_hud.in_set(GameSet::Ui).run_if(gameplay_active),
                     move_crosshair.run_if(in_state(GameState::Playing)),
-                    count_kills.in_set(GameSet::Ui).run_if(gameplay_active),
+                    count_kills.in_set(GameSet::Ui).run_if(authority_active),
                 ),
             )
+            .add_systems(PreUpdate, sync_input_capture)
             .add_systems(Update, sync_cursor)
             .add_systems(
                 OnEnter(GameState::GameOver),
@@ -150,8 +153,16 @@ fn reset_mouse_input(mut mouse: ResMut<ButtonInput<MouseButton>>) {
     mouse.reset_all();
 }
 
-fn paused_active(paused: Res<Paused>) -> bool {
-    paused.0
+fn overlay_active(paused: Res<Paused>, leave: Res<LeavePrompt>) -> bool {
+    paused.0 || leave.0
+}
+
+fn sync_input_capture(
+    paused: Res<Paused>,
+    leave: Res<LeavePrompt>,
+    mut blocked: ResMut<InputCaptureBlocked>,
+) {
+    blocked.0 = paused.0 || leave.0;
 }
 
 /// True when a viewport point sits on one of the fixed HUD panels
@@ -174,7 +185,11 @@ fn reset_paused(mut paused: ResMut<Paused>) {
     paused.0 = false;
 }
 
-fn reset_stats(mut stats: ResMut<RunStats>) {
+fn reset_leave_prompt(mut leave: ResMut<LeavePrompt>) {
+    leave.0 = false;
+}
+
+fn reset_stats(mut stats: ResMut<MatchStats>) {
     stats.kills = 0;
 }
 
@@ -235,6 +250,22 @@ fn spawn_hud(mut commands: Commands, assets: Res<GameAssets>) {
                     color: Color::srgba(0.0, 0.0, 0.0, 0.85),
                 },
                 HudText::Objective,
+            ));
+            root.spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Px(17.0),
+                    top: Val::Px(98.0),
+                    ..default()
+                },
+                Text::new(""),
+                ui_font(&assets, 12.0, true),
+                TextColor(Color::srgb(0.95, 0.55, 0.3)),
+                TextShadow {
+                    offset: Vec2::new(1.0, 1.0),
+                    color: Color::srgba(0.0, 0.0, 0.0, 0.85),
+                },
+                HudText::Network,
             ));
 
             // -------------------------------------------------------------
@@ -613,10 +644,11 @@ fn text_node(left: Val, top: Val) -> Node {
 #[allow(clippy::too_many_arguments)]
 fn update_hud(
     assets: Res<GameAssets>,
-    player: Query<(&Health, &Stamina, &Weapon), With<Player>>,
-    enemies: Query<(), With<Enemy>>,
+    session: Res<SessionState>,
+    players: Query<(&Health, &Stamina, &WeaponState, &PlayerOwner), (With<Player>, Without<Dead>)>,
+    enemies: Query<(), With<EnemyVisual>>,
     objective: Res<ObjectiveStatus>,
-    stats: Res<RunStats>,
+    stats: Res<MatchStats>,
     mut texts: Query<(&mut Text, &HudText)>,
     mut widgets: Query<(
         &mut Node,
@@ -629,7 +661,14 @@ fn update_hud(
     mut hotbar_slots: Query<(&HotbarSlot, &mut ImageNode, &mut BorderColor)>,
     mut last_health: Local<f32>,
 ) {
-    let Ok((health, stamina, weapon)) = player.single() else {
+    let local_alive = players
+        .iter()
+        .any(|(_, _, _, owner)| owner.0 == session.local_slot);
+    let Some((health, stamina, weapon, owner)) = players
+        .iter()
+        .find(|(_, _, _, owner)| owner.0 == session.local_slot)
+        .or_else(|| players.iter().next())
+    else {
         return;
     };
 
@@ -680,7 +719,7 @@ fn update_hud(
             } else {
                 Display::None
             };
-            node.width = Val::Percent(weapon.reload_fraction() * 100.0);
+            node.width = Val::Percent(weapon.reload_fraction * 100.0);
         }
     }
 
@@ -712,7 +751,25 @@ fn update_hud(
                     text.0.clone_from(&objective.text);
                 }
             }
-            HudText::Hint => {}
+            HudText::Network => {
+                text.0 = if session.is_online() {
+                    session.notice.clone()
+                } else {
+                    String::new()
+                };
+            }
+            HudText::Hint => {
+                text.0 = if local_alive {
+                    "WASD MOVE   SHIFT SPRINT   LMB FIRE   1/2/3 SWITCH WEAPON   R RELOAD   T TURRET"
+                        .to_string()
+                } else {
+                    format!(
+                        "SPECTATING {}   //   {} IS DOWN",
+                        owner.0.label(),
+                        session.local_slot.label()
+                    )
+                };
+            }
         }
     }
 
@@ -727,7 +784,7 @@ fn update_hud(
 }
 
 /// Cached kill count so the HUD text pass can read it without a second query.
-fn count_kills(mut kills: MessageReader<EnemyKilled>, mut stats: ResMut<RunStats>) {
+fn count_kills(mut kills: MessageReader<EnemyKilled>, mut stats: ResMut<MatchStats>) {
     for _ in kills.read() {
         stats.kills += 1;
     }
@@ -756,12 +813,13 @@ fn update_fps_display(
 fn move_crosshair(
     window: Single<&Window, With<PrimaryWindow>>,
     paused: Res<Paused>,
+    leave: Res<LeavePrompt>,
     mut crosshair: Query<(&mut Node, &mut Visibility), With<Crosshair>>,
     mut flashes: Query<(&mut BackgroundColor, &mut DamageFlash)>,
     time: Res<Time>,
 ) {
     let cursor = window.cursor_position();
-    let visible = !paused.0 && cursor.is_some();
+    let visible = !paused.0 && !leave.0 && cursor.is_some();
 
     for (mut node, mut visibility) in &mut crosshair {
         *visibility = if visible {
@@ -788,9 +846,10 @@ fn move_crosshair(
 fn sync_cursor(
     state: Res<State<GameState>>,
     paused: Res<Paused>,
+    leave: Res<LeavePrompt>,
     mut cursors: Query<&mut CursorOptions, With<PrimaryWindow>>,
 ) {
-    let visible = *state.get() != GameState::Playing || paused.0;
+    let visible = *state.get() != GameState::Playing || paused.0 || leave.0;
     for mut cursor in &mut cursors {
         if cursor.visible != visible {
             cursor.visible = visible;
@@ -804,24 +863,26 @@ fn sync_cursor(
 
 fn toggle_pause(
     keys: Res<ButtonInput<KeyCode>>,
+    session: Res<SessionState>,
     mut paused: ResMut<Paused>,
+    mut leave: ResMut<LeavePrompt>,
     mut selection: ResMut<PauseSelection>,
-    mut next_state: ResMut<NextState<GameState>>,
-    mut mouse: ResMut<ButtonInput<MouseButton>>,
 ) {
     if !keys.just_pressed(KeyCode::Escape) {
         return;
     }
 
+    if session.is_online() {
+        leave.0 = !leave.0;
+        selection.0 = 0;
+        return;
+    }
+
     if paused.0 {
-        apply_pause_action(
-            PauseAction::Resume,
-            &mut paused,
-            &mut next_state,
-            &mut mouse,
-        );
+        paused.0 = false;
     } else {
         paused.0 = true;
+        leave.0 = false;
         selection.0 = 0;
     }
 }
@@ -830,6 +891,8 @@ fn pause_menu_input(
     keys: Res<ButtonInput<KeyCode>>,
     mut selection: ResMut<PauseSelection>,
     mut paused: ResMut<Paused>,
+    mut leave: ResMut<LeavePrompt>,
+    mut session: ResMut<SessionState>,
     mut next_state: ResMut<NextState<GameState>>,
     mut mouse: ResMut<ButtonInput<MouseButton>>,
 ) {
@@ -843,6 +906,8 @@ fn pause_menu_input(
         apply_pause_action(
             PauseAction::from_order(selection.0),
             &mut paused,
+            &mut leave,
+            &mut session,
             &mut next_state,
             &mut mouse,
         );
@@ -850,6 +915,8 @@ fn pause_menu_input(
         apply_pause_action(
             PauseAction::QuitToMenu,
             &mut paused,
+            &mut leave,
+            &mut session,
             &mut next_state,
             &mut mouse,
         );
@@ -860,28 +927,45 @@ fn pause_button_action(
     buttons: Query<(&Interaction, &PauseAction), (Changed<Interaction>, With<Button>)>,
     mut selection: ResMut<PauseSelection>,
     mut paused: ResMut<Paused>,
+    mut leave: ResMut<LeavePrompt>,
+    mut session: ResMut<SessionState>,
     mut next_state: ResMut<NextState<GameState>>,
     mut mouse: ResMut<ButtonInput<MouseButton>>,
 ) {
     for (interaction, action) in &buttons {
         if *interaction == Interaction::Pressed {
             selection.0 = action.order();
-            apply_pause_action(*action, &mut paused, &mut next_state, &mut mouse);
+            apply_pause_action(
+                *action,
+                &mut paused,
+                &mut leave,
+                &mut session,
+                &mut next_state,
+                &mut mouse,
+            );
         }
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn apply_pause_action(
     action: PauseAction,
     paused: &mut Paused,
+    leave: &mut LeavePrompt,
+    session: &mut SessionState,
     next_state: &mut NextState<GameState>,
     mouse: &mut ButtonInput<MouseButton>,
 ) {
     mouse.reset(MouseButton::Left);
     match action {
-        PauseAction::Resume => paused.0 = false,
+        PauseAction::Resume => {
+            paused.0 = false;
+            leave.0 = false;
+        }
         PauseAction::QuitToMenu => {
             paused.0 = false;
+            leave.0 = false;
+            session.reset();
             next_state.set(GameState::Menu);
         }
     }
@@ -915,11 +999,26 @@ fn sync_pause_overlay(
     mut commands: Commands,
     assets: Res<GameAssets>,
     paused: Res<Paused>,
+    leave: Res<LeavePrompt>,
+    session: Res<SessionState>,
     overlay: Query<Entity, With<PauseOverlay>>,
 ) {
     let existing = overlay.iter().next();
+    let online = session.is_online();
+    let title = if online { "LEAVE MATCH?" } else { "PAUSED" };
+    let resume_label = if online { "STAY" } else { "RESUME" };
+    let quit_label = if online {
+        "LEAVE TO MENU"
+    } else {
+        "QUIT TO MENU"
+    };
+    let hint = if online {
+        "UP / DOWN  SELECT     ENTER  ACTIVATE     ESC  CLOSE     //  MATCH CONTINUES"
+    } else {
+        "UP / DOWN  SELECT     ENTER  ACTIVATE     ESC  RESUME     Q  TITLE"
+    };
 
-    if paused.0 && existing.is_none() {
+    if (paused.0 || leave.0) && existing.is_none() {
         commands
             .spawn((
                 Node {
@@ -939,7 +1038,7 @@ fn sync_pause_overlay(
             ))
             .with_children(|parent| {
                 parent.spawn((
-                    Text::new("PAUSED"),
+                    Text::new(title),
                     ui_font(&assets, 56.0, true),
                     TextColor(Color::srgb(1.0, 0.82, 0.4)),
                     TextShadow {
@@ -964,7 +1063,7 @@ fn sync_pause_overlay(
                     ))
                     .with_children(|button| {
                         button.spawn((
-                            Text::new("RESUME"),
+                            Text::new(resume_label),
                             ui_font(&assets, 22.0, true),
                             TextColor(TEXT_PRIMARY),
                         ));
@@ -986,25 +1085,25 @@ fn sync_pause_overlay(
                     ))
                     .with_children(|button| {
                         button.spawn((
-                            Text::new("QUIT TO MENU"),
+                            Text::new(quit_label),
                             ui_font(&assets, 22.0, true),
                             TextColor(TEXT_PRIMARY),
                         ));
                     });
                 parent.spawn((
-                    Text::new("UP / DOWN  SELECT     ENTER  ACTIVATE     ESC  RESUME     Q  TITLE"),
+                    Text::new(hint),
                     ui_font(&assets, 15.0, false),
                     TextColor(TEXT_MUTED),
                 ));
             });
-    } else if !paused.0 {
+    } else if !paused.0 && !leave.0 {
         if let Some(entity) = existing {
             commands.entity(entity).despawn();
         }
     }
 }
 
-fn spawn_game_over(mut commands: Commands, assets: Res<GameAssets>, stats: Res<RunStats>) {
+fn spawn_game_over(mut commands: Commands, assets: Res<GameAssets>, stats: Res<MatchStats>) {
     commands
         .spawn((
             Node {

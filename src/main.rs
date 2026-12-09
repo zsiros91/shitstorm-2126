@@ -3,6 +3,7 @@
 mod arena;
 mod assets;
 mod camera;
+mod client_view;
 mod collision;
 mod combat;
 mod debug;
@@ -10,10 +11,13 @@ mod enemy;
 mod fx;
 mod gameplay;
 mod healthbar;
+mod lobby;
 mod logfile;
 mod menu;
 mod modes;
+mod net;
 mod player;
+mod session;
 mod states;
 mod turret;
 mod ui;
@@ -111,6 +115,7 @@ fn main() {
         )
         .add_plugins((
             gameplay::GameplayPlugin,
+            session::SessionPlugin,
             assets::GameAssetsPlugin,
             fx::FxPlugin,
             camera::CameraPlugin,
@@ -125,8 +130,11 @@ fn main() {
             combat::CombatPlugin,
             turret::TurretPlugin,
             menu::MenuPlugin,
+            lobby::LobbyPlugin,
+            client_view::ClientViewPlugin,
             ui::UiPlugin,
             debug::DebugPlugin,
+            net::NetPlugin,
         ))
         .run();
 }

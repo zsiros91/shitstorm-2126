@@ -1,8 +1,6 @@
 use bevy::prelude::*;
 
-use crate::ui_theme::{
-    TEXT_ERROR, TEXT_INFO, TEXT_MUTED, TEXT_PRIMARY, TEXT_SUCCESS, style_button,
-};
+use crate::ui_theme::{TEXT_ERROR, TEXT_INFO, TEXT_MUTED, TEXT_PRIMARY, style_button};
 
 use super::{MenuField, MenuPage, MenuState, MenuText, PageAction};
 
@@ -27,14 +25,6 @@ pub(super) fn sync_menu_text(
         let (value, text_color) = match kind {
             MenuText::Field(field) => field_text(&state, *field),
             MenuText::Status(page) => status_text(&state, *page),
-            MenuText::LobbyMode => match &state.lobby {
-                Some(lobby) => (lobby.mode().to_string(), TEXT_SUCCESS),
-                None => (String::new(), TEXT_SUCCESS),
-            },
-            MenuText::LobbyDetails => match &state.lobby {
-                Some(lobby) => (lobby.details(), TEXT_PRIMARY),
-                None => (String::new(), TEXT_PRIMARY),
-            },
         };
 
         if text.0 != value {

@@ -1,12 +1,18 @@
 use bevy::prelude::*;
+use serde::{Deserialize, Serialize};
 
-use crate::arena::{Arena, Z_BRIGHT};
+use crate::arena::Arena;
 use crate::collision::{Collider, StaticCollider, segment_aabb_toi, segment_circle_toi};
 use crate::debug::DebugFlags;
 use crate::enemy::Enemy;
-use crate::fx::{FadeOut, ScreenShake, spawn_blood, spawn_burst, spawn_impact};
-use crate::player::Player;
-use crate::states::{GameSet, GameState, Paused, gameplay_active};
+use crate::fx::{
+    FxEvent, FxOutbox, ScreenShake, spawn_blood, spawn_burst, spawn_hit_marker, spawn_impact,
+};
+use crate::player::{Player, PlayerOwner};
+use crate::session::{
+    MatchFinished, MatchResult, PlayerSlot, SessionRole, SessionState, authority_active,
+};
+use crate::states::{GameSet, GameState, Paused};
 use crate::turret::Turret;
 use std::collections::HashMap;
 
@@ -14,7 +20,7 @@ const PROJECTILE_GRID_CELL_SIZE: f32 = 64.0;
 const BLAST_EXPLOSION_RADIUS: f32 = 32.0;
 pub const BULLET_SPRITE_SIZE: Vec2 = Vec2::new(20.0, 3.5);
 
-#[derive(Component, Clone, Copy, Debug)]
+#[derive(Component, Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct Health {
     pub current: f32,
     pub max: f32,
@@ -101,6 +107,21 @@ impl BulletPenetration {
 }
 
 const BULLET_PENETRATION_DAMAGE_SCALE: f32 = 0.7;
+
+#[derive(Component, Clone, Copy, Debug, Default, Serialize, Deserialize)]
+pub struct Dead;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ProjectileKind {
+    Player,
+    Turret,
+    Blast,
+}
+
+#[derive(Component, Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct ProjectileVisual {
+    pub kind: ProjectileKind,
+}
 
 #[derive(Component, Clone, Copy, Debug, Default)]
 pub struct BlastProjectile;
@@ -230,7 +251,10 @@ pub struct BlastDetonated {
 }
 
 #[derive(Message, Debug)]
-pub struct PlayerDied;
+pub struct PlayerDied {
+    pub entity: Entity,
+    pub slot: PlayerSlot,
+}
 
 pub struct CombatPlugin;
 
@@ -246,12 +270,12 @@ impl Plugin for CombatPlugin {
                     bullet_collision,
                     move_bullets,
                     apply_damage,
-                    handle_game_over,
+                    handle_match_end,
                     tick_hit_flash,
                 )
                     .chain()
                     .in_set(GameSet::Combat)
-                    .run_if(gameplay_active),
+                    .run_if(authority_active),
             );
     }
 }
@@ -270,7 +294,7 @@ pub fn bullet_collision(
     )>,
     mut enemies: Query<(Entity, &Transform, &Collider, &mut Enemy), With<Enemy>>,
     turrets: Query<(Entity, &Transform, &Collider), With<Turret>>,
-    players: Query<(Entity, &Transform, &Hurtbox), (With<Player>, Without<Bullet>)>,
+    players: Query<(Entity, &Transform, &Hurtbox), (With<Player>, Without<Bullet>, Without<Dead>)>,
     blast_targets: Query<(Entity, &Transform, &Bullet, &BlastProjectile)>,
     statics: Query<
         (&Transform, &StaticCollider),
@@ -285,6 +309,7 @@ pub fn bullet_collision(
     mut damage: MessageWriter<Damage>,
     mut blast_detonated: MessageWriter<BlastDetonated>,
     mut shake: ResMut<ScreenShake>,
+    mut fx: ResMut<FxOutbox>,
 ) {
     let dt = time.delta_secs();
 
@@ -457,9 +482,11 @@ pub fn bullet_collision(
                                 &turrets,
                                 &mut damage,
                                 &mut blast_detonated,
+                                &mut fx,
                             );
                         }
                         shake.add(0.02);
+                        fx.add(FxEvent::shake(0.02));
                         break;
                     }
                     ProjectileTarget::Turret(_) if is_blast => {
@@ -471,8 +498,10 @@ pub fn bullet_collision(
                             &turrets,
                             &mut damage,
                             &mut blast_detonated,
+                            &mut fx,
                         );
                         shake.add(0.02);
+                        fx.add(FxEvent::shake(0.02));
                         break;
                     }
                     ProjectileTarget::Damageable(target) => {
@@ -499,8 +528,12 @@ pub fn bullet_collision(
                             spawn_impact(&mut commands, &assets, hit_position);
                             spawn_hit_marker(&mut commands, &assets, hit_position);
                             shake.add(0.02);
+                            fx.add(FxEvent::impact(hit_position));
+                            fx.add(FxEvent::hit_marker(hit_position));
+                            fx.add(FxEvent::shake(0.02));
                         } else {
                             shake.add(0.06);
+                            fx.add(FxEvent::shake(0.06));
                         }
                         if is_blast {
                             detonate_blast(
@@ -511,6 +544,7 @@ pub fn bullet_collision(
                                 &turrets,
                                 &mut damage,
                                 &mut blast_detonated,
+                                &mut fx,
                             );
                             break;
                         }
@@ -545,9 +579,11 @@ pub fn bullet_collision(
                         &turrets,
                         &mut damage,
                         &mut blast_detonated,
+                        &mut fx,
                     );
                 } else {
                     spawn_impact(&mut commands, &assets, hit_position);
+                    fx.add(FxEvent::impact(hit_position));
                     commands.entity(bullet_entity).despawn();
                 }
                 break;
@@ -607,6 +643,7 @@ fn detonate_blast(
     turrets: &Query<(Entity, &Transform, &Collider), With<Turret>>,
     damage: &mut MessageWriter<Damage>,
     blast_detonated: &mut MessageWriter<BlastDetonated>,
+    fx: &mut FxOutbox,
 ) {
     commands
         .entity(entity)
@@ -615,6 +652,7 @@ fn detonate_blast(
         .remove::<Lifetime>()
         .remove::<BlastProjectile>();
     blast_detonated.write(BlastDetonated { entity, position });
+    fx.add(FxEvent::blast(position));
     damage_turrets_in_blast(position, damage_amount, turrets, damage);
 }
 
@@ -653,19 +691,26 @@ fn apply_damage(
         &Transform,
         Option<&Enemy>,
         Option<&Player>,
+        Option<&PlayerOwner>,
         Option<&Turret>,
+        Option<&Dead>,
     )>,
     mut killed: MessageWriter<EnemyKilled>,
     mut player_died: MessageWriter<PlayerDied>,
     mut shake: ResMut<ScreenShake>,
+    mut fx: ResMut<FxOutbox>,
     debug: Option<Res<DebugFlags>>,
 ) {
     for message in damage_messages.read() {
-        let Ok((mut health, mut flash, transform, enemy, player, turret)) =
+        let Ok((mut health, mut flash, transform, enemy, player, owner, turret, dead)) =
             healths.get_mut(message.target)
         else {
             continue;
         };
+
+        if dead.is_some() {
+            continue;
+        }
 
         if health.current <= 0.0 {
             continue;
@@ -687,23 +732,25 @@ fn apply_damage(
             killed.write(EnemyKilled { position });
             spawn_blood(&mut commands, &assets, position);
             shake.add(0.1);
+            fx.add(FxEvent::blood(position));
+            fx.add(FxEvent::shake(0.1));
             commands.entity(message.target).despawn();
         } else if player.is_some() {
-            player_died.write(PlayerDied);
+            player_died.write(PlayerDied {
+                entity: message.target,
+                slot: owner.map(|owner| owner.0).unwrap_or(PlayerSlot::Host),
+            });
             spawn_blood(&mut commands, &assets, position);
             shake.add(0.7);
-            commands.entity(message.target).despawn();
+            fx.add(FxEvent::blood(position));
+            fx.add(FxEvent::shake(0.7));
+            commands.entity(message.target).insert(Dead);
         } else if turret.is_some() {
-            spawn_burst(
-                &mut commands,
-                &assets,
-                position,
-                Color::srgb(0.95, 0.58, 0.18),
-                12,
-                190.0,
-                5.0,
-            );
+            let color = Color::srgb(0.95, 0.58, 0.18);
+            spawn_burst(&mut commands, &assets, position, color, 12, 190.0, 5.0);
             shake.add(0.15);
+            fx.add(FxEvent::burst(position, color, 12, 190.0, 5.0));
+            fx.add(FxEvent::shake(0.15));
             commands.entity(message.target).despawn();
         } else {
             commands.entity(message.target).despawn();
@@ -711,18 +758,43 @@ fn apply_damage(
     }
 }
 
-fn handle_game_over(
+fn handle_match_end(
     mut died: MessageReader<PlayerDied>,
     mut next_state: ResMut<NextState<GameState>>,
     mut paused: ResMut<Paused>,
+    mut session: ResMut<SessionState>,
+    mut finished: MessageWriter<MatchFinished>,
+    players: Query<&Health, With<Player>>,
 ) {
-    let mut over = false;
-    for _ in died.read() {
-        over = true;
+    let mut any_died = false;
+    for event in died.read() {
+        info!("{} ({}) is down", event.slot.label(), event.entity);
+        any_died = true;
     }
-    if over {
-        paused.0 = false;
-        next_state.set(GameState::GameOver);
+    if !any_died {
+        return;
+    }
+
+    match session.role {
+        SessionRole::Offline => {
+            paused.0 = false;
+            next_state.set(GameState::GameOver);
+        }
+        SessionRole::Host => {
+            let mut count = 0;
+            let mut all_dead = true;
+            for health in &players {
+                count += 1;
+                all_dead &= health.current <= 0.0;
+            }
+            if count > 0 && all_dead {
+                let result = MatchResult::Defeat;
+                session.last_result = Some(result);
+                finished.write(MatchFinished { result });
+                next_state.set(GameState::Lobby);
+            }
+        }
+        SessionRole::Client => {}
     }
 }
 
@@ -733,6 +805,7 @@ fn move_bullets(
     turrets: Query<(Entity, &Transform, &Collider), With<Turret>>,
     mut damage: MessageWriter<Damage>,
     mut blast_detonated: MessageWriter<BlastDetonated>,
+    mut fx: ResMut<FxOutbox>,
     mut bullets: Query<
         (
             Entity,
@@ -766,6 +839,7 @@ fn move_bullets(
                     &turrets,
                     &mut damage,
                     &mut blast_detonated,
+                    &mut fx,
                 );
             } else {
                 commands.entity(entity).despawn();
@@ -774,7 +848,7 @@ fn move_bullets(
     }
 }
 
-fn tick_hit_flash(time: Res<Time>, mut flashes: Query<(&mut HitFlash, &mut Sprite)>) {
+pub(crate) fn tick_hit_flash(time: Res<Time>, mut flashes: Query<(&mut HitFlash, &mut Sprite)>) {
     for (mut flash, mut sprite) in &mut flashes {
         if flash.timer <= 0.0 {
             continue;
@@ -787,22 +861,4 @@ fn tick_hit_flash(time: Res<Time>, mut flashes: Query<(&mut HitFlash, &mut Sprit
             sprite.color = Color::srgb(1.0, 0.42, 0.32);
         }
     }
-}
-
-/// Brief hit confirmation tick shown where a player round landed.
-fn spawn_hit_marker(commands: &mut Commands, assets: &crate::assets::GameAssets, position: Vec2) {
-    commands.spawn((
-        Sprite {
-            image: assets.hit_marker.clone(),
-            custom_size: Some(Vec2::splat(18.0)),
-            color: Color::srgb(1.0, 0.12, 0.12),
-            ..default()
-        },
-        Transform::from_xyz(position.x, position.y, Z_BRIGHT + 3.0),
-        FadeOut {
-            timer: 0.28,
-            duration: 0.28,
-        },
-        DespawnOnExit(GameState::Playing),
-    ));
 }

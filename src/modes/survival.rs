@@ -7,11 +7,12 @@ use serde::Deserialize;
 
 use crate::arena::{Arena, random_edge_point};
 use crate::assets::GameAssets;
-use crate::combat::EnemyKilled;
+use crate::combat::{Dead, EnemyKilled};
 use crate::enemy::{Enemy, EnemyKind, spawn_enemy};
 use crate::gameplay::{GameMode, ObjectiveStatus, mode_is};
 use crate::player::Player;
-use crate::states::{GameSet, GameState, gameplay_active};
+use crate::session::{MatchFinished, MatchResult, SessionRole, SessionState, authority_active};
+use crate::states::{GameSet, GameState};
 
 #[derive(Asset, TypePath)]
 struct WaveScheduleAsset(WaveScheduleConfig);
@@ -325,14 +326,16 @@ impl Plugin for SurvivalPlugin {
             .init_resource::<PublishedStatusKey>()
             .add_systems(
                 OnEnter(GameState::Playing),
-                reset_survival.run_if(mode_is(GameMode::Survival)),
+                reset_survival
+                    .run_if(mode_is(GameMode::Survival))
+                    .run_if(authority_active),
             )
             .add_systems(
                 Update,
                 (update_survival_waves, publish_survival_status)
                     .chain()
                     .in_set(GameSet::Director)
-                    .run_if(gameplay_active)
+                    .run_if(authority_active)
                     .run_if(mode_is(GameMode::Survival)),
             );
     }
@@ -374,7 +377,10 @@ fn update_survival_waves(
     asset_server: Res<AssetServer>,
     mut killed: MessageReader<EnemyKilled>,
     alive: Query<(), With<Enemy>>,
-    player: Query<&Transform, With<Player>>,
+    players: Query<&Transform, (With<Player>, Without<Dead>)>,
+    mut session: ResMut<SessionState>,
+    mut finished: MessageWriter<MatchFinished>,
+    mut next_state: ResMut<NextState<GameState>>,
 ) {
     for _ in killed.read() {
         if director.phase == WavePhase::Active {
@@ -415,16 +421,20 @@ fn update_survival_waves(
             }
         }
         WavePhase::Active => {
-            let Ok(player_transform) = player.single() else {
+            let player_positions: Vec<Vec2> = players
+                .iter()
+                .map(|transform| transform.translation.xy())
+                .collect();
+            if player_positions.is_empty() {
                 return;
-            };
+            }
             director.wave_elapsed += dt;
             let spawned = spawn_due_enemies(
                 &mut commands,
                 &assets,
                 &arena,
                 &mut director,
-                player_transform.translation.xy(),
+                &player_positions,
                 alive.iter().count(),
                 dt,
             );
@@ -446,6 +456,21 @@ fn update_survival_waves(
             advance_intermission(&mut director, &schedule.0, dt);
         }
     }
+
+    if director.phase == WavePhase::Complete && session.role == SessionRole::Host {
+        socket_survival_victory(&mut session, &mut finished, &mut next_state);
+    }
+}
+
+fn socket_survival_victory(
+    session: &mut SessionState,
+    finished: &mut MessageWriter<MatchFinished>,
+    next_state: &mut NextState<GameState>,
+) {
+    let result = MatchResult::Victory;
+    session.last_result = Some(result);
+    finished.write(MatchFinished { result });
+    next_state.set(GameState::Lobby);
 }
 
 fn advance_intermission(director: &mut WaveDirector, schedule: &WaveScheduleConfig, dt: f32) {
@@ -497,7 +522,7 @@ fn spawn_due_enemies(
     assets: &GameAssets,
     arena: &Arena,
     director: &mut WaveDirector,
-    player_position: Vec2,
+    player_positions: &[Vec2],
     alive_count: usize,
     dt: f32,
 ) -> usize {
@@ -520,7 +545,10 @@ fn spawn_due_enemies(
         };
         let mut position = random_edge_point(arena, 40.0);
         for _ in 0..6 {
-            if position.distance(player_position) > 340.0 {
+            if player_positions
+                .iter()
+                .all(|player| position.distance(*player) > 340.0)
+            {
                 break;
             }
             position = random_edge_point(arena, 40.0);

@@ -1,18 +1,25 @@
+use std::collections::VecDeque;
+
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
+use serde::{Deserialize, Serialize};
 
-use crate::arena::{PLAYER_SPAWN, y_sort};
+use crate::arena::{PLAYER_SPAWNS, y_sort};
 use crate::assets::GameAssets;
 use crate::camera::OffscreenRenderCamera;
 use crate::collision::{Collider, StaticCollider, move_circle_with_collisions};
-use crate::combat::{Health, HitFlash, Hurtbox};
-use crate::fx::spawn_dust;
-use crate::states::{GameSet, GameState, gameplay_active};
-use crate::weapon::Weapon;
+use crate::combat::{Dead, Health, HitFlash, Hurtbox};
+use crate::fx::{FxEvent, FxOutbox, spawn_dust};
+use crate::session::{
+    InputAck, PlayerAction, PlayerSlot, SessionRole, SessionState, SlotAction, authority_active,
+};
+use crate::states::{GameSet, GameState, InputCaptureBlocked, gameplay_active};
+use crate::ui::cursor_over_hud;
+use crate::weapon::{Weapon, WeaponKind, WeaponState};
 
 const PLAYER_BODY_RADIUS: f32 = 5.0;
 const PLAYER_HURTBOX_HALF_SIZE: Vec2 = Vec2::new(5.0, 9.0);
-const PLAYER_SIZE: Vec2 = Vec2::new(32.0, 32.0);
+pub(crate) const PLAYER_SIZE: Vec2 = Vec2::new(32.0, 32.0);
 pub const PLAYER_GUN_HEIGHT_OFFSET: f32 = 5.0;
 const WALK_SPEED: f32 = 112.0;
 const SPRINT_SPEED: f32 = 178.0;
@@ -23,11 +30,15 @@ const IDLE_ANIMATION_STEP: f32 = 0.45;
 const WALK_FRAME_COUNT: usize = 4;
 const WALK_ATLAS_OFFSET: usize = 4;
 
-#[derive(Component)]
+#[derive(Component, Serialize, Deserialize)]
 pub struct Player;
 
+/// Which co-op slot controls this player.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlayerOwner(pub PlayerSlot);
+
 /// Player animation state; enemies also use `dir` for their four facing directions.
-#[derive(Component)]
+#[derive(Component, Serialize, Deserialize)]
 pub struct WalkAnim {
     pub timer: f32,
     pub frame: usize,
@@ -46,7 +57,7 @@ impl Default for WalkAnim {
     }
 }
 
-fn player_atlas_index(walk: &WalkAnim) -> usize {
+pub(crate) fn player_atlas_index(walk: &WalkAnim) -> usize {
     if walk.moving {
         WALK_ATLAS_OFFSET + walk.frame
     } else {
@@ -54,13 +65,13 @@ fn player_atlas_index(walk: &WalkAnim) -> usize {
     }
 }
 
-fn set_player_atlas_frame(sprite: &mut Sprite, walk: &WalkAnim) {
+pub(crate) fn set_player_atlas_frame(sprite: &mut Sprite, walk: &WalkAnim) {
     if let Some(atlas) = &mut sprite.texture_atlas {
         atlas.index = player_atlas_index(walk);
     }
 }
 
-#[derive(Component)]
+#[derive(Component, Serialize, Deserialize)]
 pub struct Stamina {
     pub current: f32,
     pub max: f32,
@@ -78,14 +89,37 @@ impl Default for Stamina {
 }
 
 /// Movement intent written by the input system each frame.
-#[derive(Component, Default)]
+#[derive(Component, Clone, Copy, Default)]
 pub struct MoveIntent {
     pub dir: Vec2,
     pub sprint: bool,
+    pub fire: bool,
+}
+
+/// One client input waiting for the host to simulate it.
+pub(crate) struct QueuedInput {
+    pub intent: MoveIntent,
+    pub dt: f32,
+}
+
+/// Inputs from a remote client, oldest first. A player with a queue moves only
+/// by the inputs it contains, each for its own `dt`, instead of by host frames.
+#[derive(Component, Default)]
+pub(crate) struct InputQueue(pub VecDeque<QueuedInput>);
+
+impl InputQueue {
+    const MAX_LEN: usize = 32;
+
+    pub(crate) fn push(&mut self, input: QueuedInput) {
+        if self.0.len() >= Self::MAX_LEN {
+            self.0.pop_front();
+        }
+        self.0.push_back(input);
+    }
 }
 
 /// Mouse aim written by the input system each frame.
-#[derive(Component, Default)]
+#[derive(Component, Default, Serialize, Deserialize)]
 pub struct Aim {
     pub point: Vec2,
     pub angle: f32,
@@ -98,24 +132,86 @@ pub struct MoveVelocity(pub Vec2);
 #[derive(Component)]
 pub struct PlayerGun;
 
+#[derive(Component)]
+pub(crate) struct PlayerVisual;
+
 pub struct PlayerPlugin;
 
 impl Plugin for PlayerPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(OnEnter(GameState::Playing), spawn_player)
+        app.add_systems(OnEnter(GameState::Playing), spawn_players)
             .add_systems(
                 Update,
-                (player_input, player_move, player_aim_visual)
-                    .chain()
+                spawn_rejoined_client
+                    .run_if(in_state(GameState::Playing))
+                    .run_if(is_host),
+            )
+            .add_systems(
+                Update,
+                capture_player_input
+                    .in_set(GameSet::Input)
+                    .run_if(gameplay_active),
+            )
+            .add_systems(
+                Update,
+                player_move
+                    .after(capture_player_input)
+                    .in_set(GameSet::Input)
+                    .run_if(authority_active),
+            )
+            .add_systems(
+                Update,
+                (player_aim_visual, hide_dead_players)
+                    .after(capture_player_input)
                     .in_set(GameSet::Input)
                     .run_if(gameplay_active),
             );
     }
 }
 
-fn spawn_player(mut commands: Commands, assets: Res<GameAssets>) {
-    let position = PLAYER_SPAWN;
-    commands
+fn is_host(session: Res<SessionState>) -> bool {
+    session.is_host()
+}
+
+fn spawn_players(
+    mut commands: Commands,
+    assets: Res<GameAssets>,
+    session: Res<SessionState>,
+    players: Query<&PlayerOwner>,
+) {
+    let slots: &[PlayerSlot] = match session.role {
+        SessionRole::Client => return,
+        SessionRole::Offline => &[PlayerSlot::Host],
+        SessionRole::Host => &[PlayerSlot::Host, PlayerSlot::Client],
+    };
+
+    for &slot in slots {
+        if !players.iter().any(|owner| owner.0 == slot) {
+            spawn_player(&mut commands, &assets, slot);
+        }
+    }
+}
+
+fn spawn_rejoined_client(
+    mut commands: Commands,
+    assets: Res<GameAssets>,
+    session: Res<SessionState>,
+    players: Query<&PlayerOwner>,
+) {
+    let client_is_expected = session
+        .roster
+        .iter()
+        .any(|player| player.slot == PlayerSlot::Client);
+    if client_is_expected && !players.iter().any(|owner| owner.0 == PlayerSlot::Client) {
+        spawn_player(&mut commands, &assets, PlayerSlot::Client);
+    }
+}
+
+fn spawn_player(commands: &mut Commands, assets: &GameAssets, slot: PlayerSlot) {
+    let position = PLAYER_SPAWNS[slot as usize];
+    let weapon = Weapon::rifle_auto_g36();
+    let weapon_state = WeaponState::from_weapon(&weapon);
+    let entity = commands
         .spawn((
             Sprite {
                 image: assets.player_body_sheet.clone(),
@@ -132,6 +228,7 @@ fn spawn_player(mut commands: Commands, assets: Res<GameAssets>) {
                 y_sort(position.y - PLAYER_SIZE.y * 0.5),
             ),
             Player,
+            PlayerOwner(slot),
             Health::new(100.0),
             HitFlash::default(),
             Collider::circle(PLAYER_BODY_RADIUS),
@@ -141,37 +238,41 @@ fn spawn_player(mut commands: Commands, assets: Res<GameAssets>) {
             MoveIntent::default(),
             Aim::default(),
             MoveVelocity::default(),
-            Weapon::rifle_auto_g36(),
+            weapon,
             DespawnOnExit(GameState::Playing),
         ))
-        .with_children(|parent| {
-            parent.spawn((
-                Sprite {
-                    image: assets.shadow_small.clone(),
-                    custom_size: Some(Vec2::new(24.0, 12.0)),
-                    color: Color::srgba(1.0, 1.0, 1.0, 0.65),
-                    ..default()
-                },
-                Transform::from_xyz(2.0, -PLAYER_SIZE.y * 0.5 + 2.0, -1.4),
-            ));
-            parent.spawn((
-                Sprite::from_image(assets.rifle_auto_g36.clone()),
-                Transform::from_xyz(7.0, 0.0, 0.2),
-                PlayerGun,
-            ));
-        });
+        .insert(weapon_state)
+        .id();
+    commands.entity(entity).with_children(|parent| {
+        parent.spawn((
+            Sprite {
+                image: assets.shadow_small.clone(),
+                custom_size: Some(Vec2::new(24.0, 12.0)),
+                color: Color::srgba(1.0, 1.0, 1.0, 0.65),
+                ..default()
+            },
+            Transform::from_xyz(2.0, -PLAYER_SIZE.y * 0.5 + 2.0, -1.4),
+        ));
+        parent.spawn((
+            Sprite::from_image(assets.rifle_auto_g36.clone()),
+            Transform::from_xyz(7.0, 0.0, 0.2),
+            PlayerGun,
+        ));
+    });
 }
 
-fn player_input(
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn capture_player_input(
     keys: Res<ButtonInput<KeyCode>>,
+    mouse: Res<ButtonInput<MouseButton>>,
     window: Single<&Window, With<PrimaryWindow>>,
     camera: Single<(&Camera, &GlobalTransform), Without<OffscreenRenderCamera>>,
-    mut player: Query<(&Transform, &mut MoveIntent, &mut Aim), With<Player>>,
+    session: Res<SessionState>,
+    blocked: Res<InputCaptureBlocked>,
+    mut players: Query<(&Transform, &PlayerOwner, &mut MoveIntent, &mut Aim), Without<Dead>>,
+    read_players: Query<(&Transform, &PlayerOwner), Without<Dead>>,
+    mut slot_actions: MessageWriter<SlotAction>,
 ) {
-    let Ok((transform, mut intent, mut aim)) = player.single_mut() else {
-        return;
-    };
-
     let mut dir = Vec2::ZERO;
     if keys.pressed(KeyCode::KeyW) || keys.pressed(KeyCode::ArrowUp) {
         dir.y += 1.0;
@@ -185,26 +286,97 @@ fn player_input(
     if keys.pressed(KeyCode::KeyD) || keys.pressed(KeyCode::ArrowRight) {
         dir.x += 1.0;
     }
-    intent.dir = dir.normalize_or_zero();
-    intent.sprint = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
+    let mut movement = dir.normalize_or_zero();
+    let mut sprint = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
+    let mut fire = mouse.pressed(MouseButton::Left) && !cursor_over_hud(&window);
 
     let (camera, camera_transform) = *camera;
-    if let Some(cursor) = window.cursor_position() {
-        if let Ok(point) = camera.viewport_to_world_2d(camera_transform, cursor) {
-            aim.point = point;
-            let delta = point - transform.translation.xy();
-            if delta.length_squared() > 1.0 {
-                aim.angle = delta.y.atan2(delta.x);
-            }
+    let mut aim_angle = None;
+    let mut local_transform = None;
+
+    if session.role == SessionRole::Client {
+        if let Some((transform, _)) = read_players
+            .iter()
+            .find(|(_, owner)| owner.0 == session.local_slot)
+        {
+            local_transform = Some(transform.translation.xy());
+        }
+    } else if let Some((transform, _, _, _)) = players
+        .iter_mut()
+        .find(|(_, owner, _, _)| owner.0 == session.local_slot)
+    {
+        local_transform = Some(transform.translation.xy());
+    }
+
+    if blocked.0 {
+        movement = Vec2::ZERO;
+        sprint = false;
+        fire = false;
+    }
+
+    if let (Some(local_position), Some(cursor)) = (local_transform, window.cursor_position())
+        && let Ok(point) = camera.viewport_to_world_2d(camera_transform, cursor)
+    {
+        let delta = point - local_position;
+        if delta.length_squared() > 1.0 {
+            aim_angle = Some(delta.y.atan2(delta.x));
         }
     }
+
+    let Some(_) = local_transform else {
+        return;
+    };
+    let Some((transform, _, mut intent, mut aim)) = players
+        .iter_mut()
+        .find(|(_, owner, _, _)| owner.0 == session.local_slot)
+    else {
+        return;
+    };
+
+    intent.dir = movement;
+    intent.sprint = sprint;
+    intent.fire = fire;
+    if let Some(angle) = aim_angle {
+        aim.point = transform.translation.xy() + Vec2::from_angle(angle);
+        aim.angle = angle;
+    }
+
+    if !blocked.0 {
+        for action in read_actions(&keys) {
+            slot_actions.write(SlotAction {
+                slot: session.local_slot,
+                action,
+            });
+        }
+    }
+}
+
+fn read_actions(keys: &ButtonInput<KeyCode>) -> impl Iterator<Item = PlayerAction> + '_ {
+    let switch = if keys.just_pressed(KeyCode::Digit1) {
+        Some(PlayerAction::SwitchWeapon(1))
+    } else if keys.just_pressed(KeyCode::Digit2) {
+        Some(PlayerAction::SwitchWeapon(2))
+    } else if keys.just_pressed(KeyCode::Digit3) {
+        Some(PlayerAction::SwitchWeapon(3))
+    } else {
+        None
+    };
+    let reload = keys
+        .just_pressed(KeyCode::KeyR)
+        .then_some(PlayerAction::Reload);
+    let turret = keys
+        .just_pressed(KeyCode::KeyT)
+        .then_some(PlayerAction::PlaceTurret);
+
+    switch.into_iter().chain(reload).chain(turret)
 }
 
 fn player_move(
     time: Res<Time>,
     mut commands: Commands,
     assets: Res<GameAssets>,
-    mut player: Query<
+    mut fx: ResMut<FxOutbox>,
+    mut players: Query<
         (
             &mut Transform,
             &mut Sprite,
@@ -213,20 +385,110 @@ fn player_move(
             &mut MoveVelocity,
             &MoveIntent,
             &Collider,
+            Option<&mut InputQueue>,
+            Option<&mut InputAck>,
         ),
-        With<Player>,
+        (With<Player>, Without<Dead>),
     >,
     statics: Query<(&Transform, &StaticCollider), Without<Player>>,
     mut static_colliders: Local<Vec<(Vec2, Collider)>>,
-    mut dust_timer: Local<f32>,
+    mut dust_timers: Local<Vec<f32>>,
+    mut steps: Local<Vec<(MoveIntent, f32)>>,
 ) {
-    let dt = time.delta_secs();
-    let Ok((mut transform, mut sprite, mut walk, mut stamina, mut velocity, intent, collider)) =
-        player.single_mut()
-    else {
-        return;
-    };
+    let frame_dt = time.delta_secs();
+    if dust_timers.len() < players.iter().count() {
+        dust_timers.resize(players.iter().count(), 0.0);
+    }
 
+    static_colliders.clear();
+    static_colliders.extend(
+        statics
+            .iter()
+            .map(|(static_transform, collider)| (static_transform.translation.xy(), collider.0)),
+    );
+
+    for (
+        index,
+        (
+            mut transform,
+            mut sprite,
+            mut walk,
+            mut stamina,
+            mut velocity,
+            frame_intent,
+            collider,
+            queue,
+            ack,
+        ),
+    ) in players.iter_mut().enumerate()
+    {
+        steps.clear();
+        match queue {
+            Some(mut queue) => {
+                for input in queue.0.drain(..) {
+                    steps.push((input.intent, input.dt));
+                }
+            }
+            None => steps.push((*frame_intent, frame_dt)),
+        }
+
+        for &(intent, dt) in steps.iter() {
+            let step = step_player_motion(
+                &mut transform,
+                &mut stamina,
+                &mut velocity,
+                &intent,
+                collider.radius(),
+                dt,
+                &static_colliders,
+            );
+
+            if step.sprinting {
+                dust_timers[index] -= dt;
+                if dust_timers[index] <= 0.0 {
+                    dust_timers[index] = 0.14;
+                    let position = step.position - intent.dir * 8.0;
+                    spawn_dust(&mut commands, &assets, position);
+                    fx.add(FxEvent::dust(position));
+                }
+            } else {
+                dust_timers[index] = 0.0;
+            }
+
+            advance_player_walk(&mut walk, step.speed, step.sprinting, dt);
+        }
+
+        if let Some(mut ack) = ack {
+            let motion = InputAck {
+                seq: ack.seq,
+                velocity: velocity.0,
+                stamina: stamina.current,
+                stamina_delay: stamina.delay,
+            };
+            ack.set_if_neq(motion);
+        }
+        set_player_atlas_frame(&mut sprite, &walk);
+        sprite.custom_size = Some(PLAYER_SIZE);
+    }
+}
+
+/// Shared movement step used by authoritative movement and client prediction.
+#[derive(Clone, Copy)]
+pub(crate) struct PlayerStep {
+    pub position: Vec2,
+    pub speed: f32,
+    pub sprinting: bool,
+}
+
+pub(crate) fn step_player_motion(
+    transform: &mut Transform,
+    stamina: &mut Stamina,
+    velocity: &mut MoveVelocity,
+    intent: &MoveIntent,
+    radius: f32,
+    dt: f32,
+    static_colliders: &[(Vec2, Collider)],
+) -> PlayerStep {
     let moving = intent.dir.length_squared() > 0.0;
     let sprinting = intent.sprint && moving && stamina.current > 0.0;
 
@@ -245,20 +507,12 @@ fn player_move(
     let response = if sprinting { 9.0 } else { 12.0 };
     let blend = 1.0 - (-response * dt).exp();
     velocity.0 = velocity.0.lerp(desired, blend);
-    let velocity = velocity.0;
 
-    static_colliders.clear();
-    static_colliders.extend(
-        statics
-            .iter()
-            .map(|(static_transform, collider)| (static_transform.translation.xy(), collider.0)),
-    );
-    let radius = collider.radius();
     let mut next = move_circle_with_collisions(
         transform.translation.xy(),
-        velocity * dt,
+        velocity.0 * dt,
         radius,
-        &static_colliders,
+        static_colliders,
     );
 
     let arena_half = crate::arena::HALF - Vec2::splat(radius + 4.0);
@@ -268,20 +522,14 @@ fn player_move(
     transform.translation.y = next.y;
     transform.translation.z = y_sort(next.y - PLAYER_SIZE.y * 0.5);
 
-    // footfall dust while sprinting
-    if sprinting {
-        *dust_timer -= dt;
-        if *dust_timer <= 0.0 {
-            *dust_timer = 0.14;
-            spawn_dust(&mut commands, &assets, next - intent.dir * 8.0);
-        }
-    } else {
-        *dust_timer = 0.0;
+    PlayerStep {
+        position: next,
+        speed: velocity.0.length(),
+        sprinting,
     }
+}
 
-    // Keep the walk cycle independent of facing: the player always uses the
-    // front-facing frames, and aim controls its horizontal mirroring.
-    let speed = velocity.length();
+pub(crate) fn advance_player_walk(walk: &mut WalkAnim, speed: f32, sprinting: bool, dt: f32) {
     if speed > 8.0 {
         if !walk.moving {
             walk.moving = true;
@@ -306,35 +554,43 @@ fn player_move(
             walk.frame = (walk.frame + 1) % 2;
         }
     }
-    set_player_atlas_frame(&mut sprite, &walk);
-    sprite.custom_size = Some(PLAYER_SIZE);
 }
 
-fn player_aim_visual(
+pub(crate) fn player_aim_visual(
     assets: Res<GameAssets>,
-    mut player: Query<(&WalkAnim, &mut Sprite, &Aim, &Weapon), With<Player>>,
+    mut players: Query<
+        (&WalkAnim, &mut Sprite, &Aim, &WeaponState, &Children),
+        (With<Player>, Without<Dead>),
+    >,
     mut guns: Query<(&mut Sprite, &mut Transform), (With<PlayerGun>, Without<Player>)>,
 ) {
-    let Ok((walk, mut sprite, aim, weapon)) = player.single_mut() else {
-        return;
-    };
+    for (walk, mut sprite, aim, weapon, children) in &mut players {
+        let looking_left = aim.angle.cos() < -0.001;
+        set_player_atlas_frame(&mut sprite, walk);
+        sprite.flip_x = looking_left;
 
-    let looking_left = aim.angle.cos() < -0.001;
-    set_player_atlas_frame(&mut sprite, walk);
-    sprite.flip_x = looking_left;
+        for child in children.iter() {
+            let Ok((mut gun_sprite, mut gun)) = guns.get_mut(child) else {
+                continue;
+            };
+            gun_sprite.image = match weapon.kind {
+                WeaponKind::RifleAutoG36 => assets.rifle_auto_g36.clone(),
+                WeaponKind::RifleAutoAa12 => assets.rifle_auto_aa12.clone(),
+                WeaponKind::SmgKrissVector => assets.smg_kriss_vector.clone(),
+            };
+            gun_sprite.flip_x = false;
+            gun_sprite.flip_y = looking_left;
+            gun.translation.x = (aim.angle.cos() * 7.0).round();
+            gun.translation.y = (aim.angle.sin() * 7.0).round() + PLAYER_GUN_HEIGHT_OFFSET;
+            gun.translation.z = 0.2;
+            gun.rotation = Quat::from_rotation_z(aim.angle);
+        }
+    }
+}
 
-    if let Ok((mut gun_sprite, mut gun)) = guns.single_mut() {
-        gun_sprite.image = match weapon.kind {
-            crate::weapon::WeaponKind::RifleAutoG36 => assets.rifle_auto_g36.clone(),
-            crate::weapon::WeaponKind::RifleAutoAa12 => assets.rifle_auto_aa12.clone(),
-            crate::weapon::WeaponKind::SmgKrissVector => assets.smg_kriss_vector.clone(),
-        };
-        gun_sprite.flip_x = false;
-        gun_sprite.flip_y = looking_left;
-        gun.translation.x = (aim.angle.cos() * 7.0).round();
-        gun.translation.y = (aim.angle.sin() * 7.0).round() + PLAYER_GUN_HEIGHT_OFFSET;
-        gun.translation.z = 0.2;
-        gun.rotation = Quat::from_rotation_z(aim.angle);
+fn hide_dead_players(mut players: Query<&mut Visibility, (With<Player>, With<Dead>)>) {
+    for mut visibility in &mut players {
+        *visibility = Visibility::Hidden;
     }
 }
 

@@ -1,18 +1,23 @@
 use bevy::prelude::*;
+use serde::{Deserialize, Serialize};
 
 use crate::arena::{Arena, NavigationObstacle, Z_BRIGHT, y_sort};
 use crate::assets::GameAssets;
 use crate::collision::{Collider, StaticCollider, circle_aabb_pushout, line_blocked};
-use crate::combat::{BULLET_SPRITE_SIZE, Bullet, Health, HitFlash, Lifetime, Velocity};
+use crate::combat::{
+    BULLET_SPRITE_SIZE, Bullet, Dead, Health, HitFlash, Lifetime, ProjectileKind, ProjectileVisual,
+    Velocity,
+};
 use crate::enemy::Enemy;
-use crate::fx::{FadeOut, spawn_casing};
+use crate::fx::{FadeOut, FxEvent, FxOutbox, spawn_casing};
 use crate::healthbar::spawn_health_bar;
-use crate::player::{Aim, Player};
-use crate::states::{GameSet, GameState, gameplay_active};
+use crate::player::{Aim, PlayerOwner};
+use crate::session::{PlayerAction, SlotAction, authority_active};
+use crate::states::{GameSet, GameState};
 use vleue_navigator::prelude::PrimitiveObstacle;
 
-const TURRET_SIZE: Vec2 = Vec2::splat(38.0);
-const TURRET_HEAD_SIZE: Vec2 = Vec2::new(38.0, 20.0);
+pub(crate) const TURRET_SIZE: Vec2 = Vec2::splat(38.0);
+pub(crate) const TURRET_HEAD_SIZE: Vec2 = Vec2::new(38.0, 20.0);
 const TURRET_COLLISION_RADIUS: f32 = 17.0;
 const TURRET_PLACEMENT_OFFSET: f32 = 36.0;
 const TURRET_MAX_COUNT: usize = 4;
@@ -40,6 +45,23 @@ pub(crate) struct Turret {
     muzzle_offset: f32,
 }
 
+#[derive(Component, Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct TurretState {
+    pub ammo: u32,
+    pub max_ammo: u32,
+    pub head_angle: f32,
+}
+
+impl TurretState {
+    fn basic() -> Self {
+        Self {
+            ammo: TURRET_MAX_AMMO,
+            max_ammo: TURRET_MAX_AMMO,
+            head_angle: 0.0,
+        }
+    }
+}
+
 #[derive(Resource, Default)]
 struct TurretPlacement {
     cooldown: f32,
@@ -62,7 +84,7 @@ impl Turret {
 }
 
 #[derive(Component)]
-struct TurretHead;
+pub(crate) struct TurretHead;
 
 #[derive(Component)]
 struct TurretAmmoBar {
@@ -79,44 +101,54 @@ impl Plugin for TurretPlugin {
         app.init_resource::<TurretPlacement>()
             .add_systems(
                 Update,
-                place_turret.in_set(GameSet::Input).run_if(gameplay_active),
+                place_turret
+                    .after(crate::player::capture_player_input)
+                    .in_set(GameSet::Input)
+                    .run_if(authority_active),
             )
             .add_systems(
                 Update,
                 update_turrets
                     .in_set(GameSet::Combat)
                     .before(crate::combat::bullet_collision)
-                    .run_if(gameplay_active),
+                    .run_if(authority_active),
             )
             .add_systems(
                 Update,
                 update_turret_ammo_bars
                     .in_set(GameSet::Ui)
-                    .run_if(gameplay_active),
+                    .run_if(authority_active),
             );
     }
 }
 
 fn place_turret(
     time: Res<Time>,
-    keys: Res<ButtonInput<KeyCode>>,
+    mut actions: MessageReader<SlotAction>,
     mut commands: Commands,
     assets: Res<GameAssets>,
     arena: Res<Arena>,
-    player: Query<(&Transform, &Aim), With<Player>>,
+    players: Query<(&Transform, &Aim, &PlayerOwner), Without<Dead>>,
     turrets: Query<(), With<Turret>>,
     statics: Query<(&Transform, &StaticCollider)>,
     mut placement: ResMut<TurretPlacement>,
 ) {
     placement.cooldown = (placement.cooldown - time.delta_secs()).max(0.0);
-    if !keys.just_pressed(KeyCode::KeyT) {
-        return;
+    let mut requested_slot = None;
+    for action in actions.read() {
+        if action.action == PlayerAction::PlaceTurret {
+            requested_slot = Some(action.slot);
+        }
     }
+    let Some(slot) = requested_slot else {
+        return;
+    };
     if placement.cooldown > 0.0 || turrets.iter().count() >= TURRET_MAX_COUNT {
         return;
     }
 
-    let Ok((player_transform, aim)) = player.single() else {
+    let Some((player_transform, aim, _)) = players.iter().find(|(_, _, owner)| owner.0 == slot)
+    else {
         return;
     };
     let position = turret_position_next_to_player(player_transform.translation.xy(), aim.angle);
@@ -168,6 +200,7 @@ fn spawn_turret(commands: &mut Commands, assets: &GameAssets, position: Vec2) ->
             },
             Transform::from_xyz(position.x, position.y, y_sort(position.y - 19.0)),
             Turret::basic(),
+            TurretState::basic(),
             Health::new(TURRET_HEALTH),
             HitFlash::default(),
             Collider::circle(TURRET_COLLISION_RADIUS),
@@ -230,8 +263,12 @@ fn update_turrets(
     time: Res<Time>,
     assets: Res<GameAssets>,
     mut commands: Commands,
+    mut fx: ResMut<FxOutbox>,
     enemies: Query<(Entity, &Transform), With<Enemy>>,
-    mut turrets: Query<(&Transform, &mut Turret), (Without<TurretHead>, Without<Enemy>)>,
+    mut turrets: Query<
+        (&Transform, &mut Turret, &mut TurretState),
+        (Without<TurretHead>, Without<Enemy>),
+    >,
     statics: Query<(&Transform, &StaticCollider), (Without<Turret>, Without<TurretHead>)>,
     turret_blockers: Query<(Entity, &Transform, &Collider), (With<Turret>, Without<TurretHead>)>,
     mut heads: Query<
@@ -242,7 +279,7 @@ fn update_turrets(
     let dt = time.delta_secs();
     // Process each head with its parent turret directly, avoiding a head scan per turret.
     for (parent, mut head_transform) in &mut heads {
-        let Ok((turret_transform, mut turret)) = turrets.get_mut(parent.parent()) else {
+        let Ok((turret_transform, mut turret, mut state)) = turrets.get_mut(parent.parent()) else {
             continue;
         };
         turret.cooldown = (turret.cooldown - dt).max(0.0);
@@ -281,6 +318,9 @@ fn update_turrets(
         let current_angle = head_transform.rotation.to_euler(EulerRot::XYZ).2;
         let angle = rotate_angle_towards(current_angle, target_angle, turret.turn_speed * dt);
         head_transform.rotation = Quat::from_rotation_z(angle);
+        state.head_angle = angle;
+        state.ammo = turret.ammo;
+        state.max_ammo = turret.max_ammo;
 
         if turret.cooldown > 0.0
             || turret.ammo == 0
@@ -290,8 +330,9 @@ fn update_turrets(
         }
 
         turret.ammo -= 1;
+        state.ammo = turret.ammo;
         turret.cooldown = turret.fire_interval;
-        fire_turret(&mut commands, &assets, origin, angle, &turret);
+        fire_turret(&mut commands, &assets, &mut fx, origin, angle, &turret);
     }
 }
 
@@ -326,6 +367,7 @@ fn closest_target(
 fn fire_turret(
     commands: &mut Commands,
     assets: &GameAssets,
+    fx: &mut FxOutbox,
     origin: Vec2,
     angle: f32,
     turret: &Turret,
@@ -348,15 +390,19 @@ fn fire_turret(
             knockback: 0.0,
             friendly: true,
         },
+        ProjectileVisual {
+            kind: ProjectileKind::Turret,
+        },
         // A round cannot reach a target beyond this turret's range.
         Lifetime(turret.range / turret.bullet_speed),
         DespawnOnExit(GameState::Playing),
     ));
+    let muzzle_color = Color::srgb(0.65, 0.9, 1.0);
     commands.spawn((
         Sprite {
             image: assets.muzzle_flash.clone(),
             custom_size: Some(Vec2::splat(18.0)),
-            color: Color::srgb(0.65, 0.9, 1.0),
+            color: muzzle_color,
             ..default()
         },
         Transform::from_xyz(muzzle.x, muzzle.y, Z_BRIGHT + 1.0)
@@ -367,17 +413,26 @@ fn fire_turret(
         },
         DespawnOnExit(GameState::Playing),
     ));
+    fx.add(FxEvent::muzzle_flash(muzzle, angle, muzzle_color, 18.0));
 
     let eject = Vec2::from_angle(angle + std::f32::consts::FRAC_PI_2);
     let speed = 40.0 + fastrand::f32() * 45.0;
+    let casing_rotation = fastrand::f32() * std::f32::consts::TAU;
+    let casing_velocity = eject * speed;
     spawn_casing(
         commands,
         assets.casing.clone(),
         origin,
-        fastrand::f32() * std::f32::consts::TAU,
-        eject * speed,
+        casing_rotation,
+        casing_velocity,
         0.5,
     );
+    fx.add(FxEvent::casing(
+        origin,
+        casing_rotation,
+        casing_velocity,
+        0.5,
+    ));
 }
 
 fn update_turret_ammo_bars(

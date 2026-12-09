@@ -1,6 +1,7 @@
 use bevy::prelude::*;
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum GameMode {
     #[default]
     Survival,
@@ -28,12 +29,18 @@ impl ObjectiveStatus {
     }
 }
 
+#[derive(Resource, Clone, Copy, Debug, Default)]
+pub struct MatchStats {
+    pub kills: u32,
+}
+
 pub struct GameplayPlugin;
 
 impl Plugin for GameplayPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<ActiveGameMode>()
-            .init_resource::<ObjectiveStatus>();
+            .init_resource::<ObjectiveStatus>()
+            .init_resource::<MatchStats>();
     }
 }
 

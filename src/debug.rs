@@ -2,7 +2,7 @@ use bevy::log::info;
 use bevy::math::Isometry2d;
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, save_to_disk};
-use bevy::window::PrimaryWindow;
+use bevy::window::{MonitorSelection, PrimaryWindow, WindowMode, WindowPosition};
 
 use crate::assets::GameAssets;
 use crate::collision::{Collider, StaticCollider};
@@ -29,6 +29,7 @@ impl Plugin for DebugPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<DebugFlags>()
             .add_systems(Startup, read_env_flags)
+            .add_systems(Update, toggle_window_mode)
             .add_systems(Update, auto_start.run_if(in_state(GameState::Menu)))
             .add_systems(Update, auto_screenshot)
             .add_systems(
@@ -42,6 +43,23 @@ impl Plugin for DebugPlugin {
                 Update,
                 (debug_keys, debug_draw, debug_status).run_if(in_state(GameState::Playing)),
             );
+    }
+}
+
+fn toggle_window_mode(
+    keys: Res<ButtonInput<KeyCode>>,
+    mut window: Single<&mut Window, With<PrimaryWindow>>,
+) {
+    if !keys.just_pressed(KeyCode::F10) {
+        return;
+    }
+
+    if matches!(window.mode, WindowMode::Windowed) {
+        window.mode = WindowMode::BorderlessFullscreen(MonitorSelection::Primary);
+    } else {
+        window.mode = WindowMode::Windowed;
+        window.resolution.set(1280.0, 720.0);
+        window.position = WindowPosition::Centered(MonitorSelection::Primary);
     }
 }
 

@@ -4,6 +4,7 @@ use bevy::prelude::*;
 use bevy::window::CursorMoved;
 
 use crate::gameplay::ActiveGameMode;
+use crate::session::SessionCommand;
 use crate::states::GameState;
 
 use super::{
@@ -20,6 +21,7 @@ pub(super) fn menu_keyboard_input(
     mut next_state: ResMut<NextState<GameState>>,
     mut active_mode: ResMut<ActiveGameMode>,
     mut app_exit: MessageWriter<AppExit>,
+    mut session_commands: MessageWriter<SessionCommand>,
     mut mouse: ResMut<ButtonInput<MouseButton>>,
 ) {
     if state.focused.is_some() {
@@ -37,6 +39,7 @@ pub(super) fn menu_keyboard_input(
                 &mut next_state,
                 &mut active_mode,
                 &mut app_exit,
+                &mut session_commands,
                 &mut mouse,
             );
             return;
@@ -85,6 +88,7 @@ pub(super) fn menu_keyboard_input(
             &mut next_state,
             &mut active_mode,
             &mut app_exit,
+            &mut session_commands,
             &mut mouse,
         );
     }
@@ -99,6 +103,7 @@ pub(super) fn menu_mouse_input(
     mut next_state: ResMut<NextState<GameState>>,
     mut active_mode: ResMut<ActiveGameMode>,
     mut app_exit: MessageWriter<AppExit>,
+    mut session_commands: MessageWriter<SessionCommand>,
     mut mouse: ResMut<ButtonInput<MouseButton>>,
 ) {
     let mouse_moved = cursor_moved.read().next().is_some();
@@ -133,6 +138,7 @@ pub(super) fn menu_mouse_input(
             &mut next_state,
             &mut active_mode,
             &mut app_exit,
+            &mut session_commands,
             &mut mouse,
         );
     }
@@ -171,24 +177,35 @@ fn submit_focused_page(
     next_state: &mut NextState<GameState>,
     active_mode: &mut ActiveGameMode,
     app_exit: &mut MessageWriter<AppExit>,
+    session_commands: &mut MessageWriter<SessionCommand>,
     mouse: &mut ButtonInput<MouseButton>,
 ) {
     let action = match state.page {
         MenuPage::Join => MenuAction::SubmitJoin,
         MenuPage::Host => MenuAction::SubmitHost,
-        MenuPage::Main | MenuPage::Multiplayer | MenuPage::Lobby => return,
+        MenuPage::Main | MenuPage::Multiplayer => return,
     };
 
     state.focused = None;
-    apply_action(action, state, next_state, active_mode, app_exit, mouse);
+    apply_action(
+        action,
+        state,
+        next_state,
+        active_mode,
+        app_exit,
+        session_commands,
+        mouse,
+    );
 }
 
+#[allow(clippy::too_many_arguments)]
 fn apply_action(
     action: MenuAction,
     state: &mut MenuState,
     next_state: &mut NextState<GameState>,
     active_mode: &mut ActiveGameMode,
     app_exit: &mut MessageWriter<AppExit>,
+    session_commands: &mut MessageWriter<SessionCommand>,
     mouse: &mut ButtonInput<MouseButton>,
 ) {
     let Some(command) = activate_menu(state, action) else {
@@ -200,6 +217,28 @@ fn apply_action(
             active_mode.0 = mode;
             mouse.reset_all();
             next_state.set(GameState::Playing);
+        }
+        MenuCommand::Host {
+            server_name,
+            endpoint,
+            invite_key,
+        } => {
+            session_commands.write(SessionCommand::Host {
+                server_name,
+                endpoint,
+                invite_key,
+            });
+            mouse.reset_all();
+        }
+        MenuCommand::Join {
+            endpoint,
+            invite_key,
+        } => {
+            session_commands.write(SessionCommand::Join {
+                endpoint,
+                invite_key,
+            });
+            mouse.reset_all();
         }
         MenuCommand::Exit => {
             app_exit.write(AppExit::Success);

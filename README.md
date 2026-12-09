@@ -24,7 +24,32 @@ executable. A packaged build therefore needs `assets/` beside the binary.
 | R | Reload |
 | T | Place a turret |
 | Esc | Pause |
+| F10 | Toggle windowed / borderless fullscreen |
 | Q | Quit (while paused) |
+
+## Online co-op
+
+Two-player online co-op uses direct UDP connections; there is no matchmaking,
+relay, NAT traversal, or dedicated server. The host runs the authoritative
+simulation and the guest sends its player input.
+
+1. Host: `MULTIPLAYER` -> `HOST GAME`, then enter the server name, a private
+   non-empty invite key (any text and length; use a long, unique passphrase),
+   the IP address to advertise (LAN IP for local play, public IP for internet
+   play), and the UDP port (default `7777`). Press `HOST GAME`.
+2. Share the host's IP and port and the exact invite key shown in the lobby with the
+   other player. Treat the key as a password. For play over the internet,
+   forward that UDP port on the host's router.
+3. Guest: `MULTIPLAYER` -> `JOIN GAME`, enter `IP` or `IP:PORT` (the port
+   defaults to `7777`) and the invite key, then press `JOIN`. Connections use
+   authenticated, encrypted Netcode transport.
+4. When the lobby shows both players connected, the host presses `START MATCH`.
+
+Only one guest can join. If the guest disconnects during a run, the host keeps
+playing solo and the guest returns to the lobby. Use `RETRY CONNECTION` to
+rejoin while the host is still online; the guest's player state is preserved.
+If the host disconnects, the guest can retry or leave the lobby. While online,
+`Esc` opens the leave-match prompt instead of pausing.
 
 ## Building for Windows
 

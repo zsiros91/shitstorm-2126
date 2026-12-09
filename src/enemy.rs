@@ -2,23 +2,45 @@ use crate::arena::{ACTOR_SORT_OFFSET, Arena, Z_BRIGHT, y_sort};
 use crate::assets::GameAssets;
 use crate::collision::{Collider, StaticCollider, line_blocked, move_circle_with_collisions};
 use crate::combat::{
-    BlastProjectile, Bullet, Damage, Health, HitFlash, Hurtbox, Lifetime, Velocity,
+    BlastProjectile, Bullet, Damage, Dead, Health, HitFlash, Hurtbox, Lifetime, ProjectileKind,
+    ProjectileVisual, Velocity,
 };
-use crate::fx::{BlastAnimation, ScreenShake, spawn_burst};
+use crate::fx::{BlastAnimation, FxEvent, FxOutbox, ScreenShake, spawn_burst};
 use crate::healthbar::spawn_health_bar;
 use crate::player::{Player, WalkAnim};
-use crate::states::{GameSet, GameState, gameplay_active};
+use crate::session::authority_active;
+use crate::states::{GameSet, GameState};
 use bevy::prelude::*;
+use serde::{Deserialize, Serialize};
 use vleue_navigator::prelude::{ManagedNavMesh, NavMesh, NavMeshStatus};
 
 use std::collections::HashMap;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EnemyKind {
     /// Floating ranged monster that fires animated blasts.
     FloatingMonster,
     /// Melee soldier that closes distance and attacks.
     MonsterSoldier,
+}
+
+#[derive(Component, Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct EnemyVisual {
+    pub kind: EnemyKind,
+    pub moving: bool,
+    pub dir: usize,
+    pub attacking: bool,
+}
+
+impl EnemyVisual {
+    fn idle(kind: EnemyKind) -> Self {
+        Self {
+            kind,
+            moving: false,
+            dir: 0,
+            attacking: false,
+        }
+    }
 }
 
 #[derive(Component, Default)]
@@ -82,6 +104,26 @@ fn floating_monster_atlas_index(moving: bool, frame: usize) -> usize {
     }
 }
 
+pub(crate) fn enemy_atlas_index_for_visual(
+    visual: &EnemyVisual,
+    walk_frame: usize,
+    elapsed: f32,
+) -> usize {
+    match visual.kind {
+        EnemyKind::FloatingMonster => floating_monster_atlas_index(visual.moving, walk_frame),
+        EnemyKind::MonsterSoldier => {
+            let state = if visual.attacking {
+                EnemyAnimationState::Attacking
+            } else if visual.moving {
+                EnemyAnimationState::Walking
+            } else {
+                EnemyAnimationState::Idle
+            };
+            monster_atlas_index(state, elapsed)
+        }
+    }
+}
+
 #[derive(Component, Clone, Copy, Debug)]
 pub struct Enemy {
     pub kind: EnemyKind,
@@ -119,11 +161,12 @@ impl Plugin for EnemyPlugin {
                 report_navmesh_status,
                 snapshot_enemies,
                 enemy_ai,
+                sync_enemy_visuals,
                 animate_enemies,
             )
                 .chain()
                 .in_set(GameSet::Ai)
-                .run_if(gameplay_active),
+                .run_if(authority_active),
         );
     }
 }
@@ -226,6 +269,7 @@ pub fn spawn_enemy(
             Collider::circle(radius),
             HitFlash::default(),
             WalkAnim::default(),
+            EnemyVisual::idle(kind),
             EnemyAnimation::default(),
             EnemyPath::with_initial_jitter(),
             DespawnOnExit(GameState::Playing),
@@ -355,7 +399,10 @@ fn enemy_ai(
     time: Res<Time>,
     arena: Res<Arena>,
     snapshot: Res<EnemySnapshot>,
-    player: Query<(Entity, &Transform, &Collider, &Hurtbox), (With<Player>, Without<Enemy>)>,
+    players: Query<
+        (Entity, &Transform, &Collider, &Hurtbox),
+        (With<Player>, Without<Enemy>, Without<Dead>),
+    >,
     navmeshes: Res<Assets<NavMesh>>,
     navmesh_entities: Query<(&ManagedNavMesh, &NavMeshStatus)>,
     mut enemies: Query<
@@ -376,12 +423,11 @@ fn enemy_ai(
     mut commands: Commands,
     assets: Res<GameAssets>,
     mut shake: ResMut<ScreenShake>,
+    mut fx: ResMut<FxOutbox>,
 ) {
-    let Ok((player_entity, player_transform, player_collider, player_hurtbox)) = player.single()
-    else {
+    if players.is_empty() {
         return;
-    };
-    let player_position = player_transform.translation.xy();
+    }
     let dt = time.delta_secs();
     let navmesh = navmesh_entities.iter().find_map(|(managed, status)| {
         (*status == NavMeshStatus::Built)
@@ -401,12 +447,27 @@ fn enemy_ai(
     {
         let position = transform.translation.xy();
         let radius = collider.radius();
+        let Some((player_entity, player_transform, player_collider, player_hurtbox)) = players
+            .iter()
+            .min_by(|(_, left, _, _), (_, right, _, _)| {
+                left.translation
+                    .xy()
+                    .distance_squared(position)
+                    .total_cmp(&right.translation.xy().distance_squared(position))
+            })
+            .map(|(entity, transform, collider, hurtbox)| {
+                (entity, *transform, *collider, *hurtbox)
+            })
+        else {
+            return;
+        };
+        let player_position = player_transform.translation.xy();
 
         let to_player = player_position - position;
         let center_distance = to_player.length();
         let direction = to_player.normalize_or_zero();
         let attack_distance =
-            effective_attack_distance(enemy.attack_range, radius, player_hurtbox, direction);
+            effective_attack_distance(enemy.attack_range, radius, &player_hurtbox, direction);
         let can_see = !line_blocked(position, player_position, static_colliders.iter().copied());
 
         let path_direction = if center_distance > attack_distance * 0.9 {
@@ -587,6 +648,7 @@ fn enemy_ai(
                 enemy.muzzle_offset,
                 enemy.attack_range,
                 &mut shake,
+                &mut fx,
             );
         } else {
             if center_distance > attack_distance {
@@ -602,15 +664,18 @@ fn enemy_ai(
                 amount: enemy.damage,
             });
             shake.add(0.06);
+            let color = Color::srgb(0.85, 0.2, 0.16);
             spawn_burst(
                 &mut commands,
                 &assets,
                 player_position,
-                Color::srgb(0.85, 0.2, 0.16),
+                color,
                 5,
                 130.0,
                 4.0,
             );
+            fx.add(FxEvent::burst(player_position, color, 5, 130.0, 4.0));
+            fx.add(FxEvent::shake(0.06));
         }
     }
 }
@@ -626,6 +691,7 @@ fn fire_floating_monster(
     muzzle_offset: f32,
     range: f32,
     shake: &mut ScreenShake,
+    fx: &mut FxOutbox,
 ) {
     let spread = (fastrand::f32() - 0.5) * 0.07;
     let shot_angle = angle + spread;
@@ -646,6 +712,9 @@ fn fire_floating_monster(
             .with_rotation(Quat::from_rotation_z(shot_angle)),
         BlastProjectile,
         BlastAnimation::default(),
+        ProjectileVisual {
+            kind: ProjectileKind::Blast,
+        },
         Velocity(direction * speed),
         Bullet {
             damage,
@@ -657,6 +726,19 @@ fn fire_floating_monster(
         DespawnOnExit(GameState::Playing),
     ));
     shake.add(0.02);
+    fx.add(FxEvent::shake(0.02));
+}
+
+fn sync_enemy_visuals(mut enemies: Query<(&Enemy, &WalkAnim, &EnemyAnimation, &mut EnemyVisual)>) {
+    for (enemy, walk, animation, mut visual) in &mut enemies {
+        visual.kind = enemy.kind;
+        visual.dir = walk.dir;
+        visual.moving = match enemy.kind {
+            EnemyKind::FloatingMonster => walk.moving,
+            EnemyKind::MonsterSoldier => animation.state == EnemyAnimationState::Walking,
+        };
+        visual.attacking = animation.state == EnemyAnimationState::Attacking;
+    }
 }
 
 fn animate_enemies(

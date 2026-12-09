@@ -6,7 +6,8 @@ use bevy::prelude::*;
 #[test]
 fn health_bar_plugin_initializes_without_query_conflicts() {
     let mut app = App::new();
-    app.add_plugins(HealthBarPlugin);
+    app.add_plugins(HealthBarPlugin)
+        .init_resource::<crate::session::SessionState>();
     app.world_mut()
         .spawn((Transform::default(), Player, Health::new(100.0)));
 

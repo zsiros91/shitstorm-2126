@@ -6,11 +6,12 @@ use bevy::prelude::*;
 use bevy::window::CursorMoved;
 
 use crate::gameplay::{ActiveGameMode, GameMode};
+use crate::session::{InviteKey, SessionCommand};
 use crate::states::GameState;
 
 use super::{
-    LobbyView, MAIN_ACTIONS, MenuAction, MenuField, MenuPage, MenuState, PageAction, activate_menu,
-    parse_join_address, pop_field_char, push_field_char,
+    MAIN_ACTIONS, MenuAction, MenuCommand, MenuField, MenuPage, MenuState, PageAction,
+    activate_menu, parse_invite_key, parse_join_address, pop_field_char, push_field_char,
 };
 
 fn menu_app() -> App {
@@ -18,6 +19,7 @@ fn menu_app() -> App {
     app.add_message::<KeyboardInput>()
         .add_message::<CursorMoved>()
         .add_message::<AppExit>()
+        .add_message::<SessionCommand>()
         .init_resource::<MenuState>()
         .init_resource::<ActiveGameMode>()
         .insert_resource(NextState::<GameState>::Unchanged)
@@ -93,6 +95,7 @@ fn enter_submits_the_focused_join_field() {
         state.page = MenuPage::Join;
         state.focused = Some(MenuField::JoinAddress);
         state.join_address = "192.168.1.10".to_string();
+        state.join_invite_key = "squad passphrase".to_string();
     }
 
     app.world_mut()
@@ -101,12 +104,19 @@ fn enter_submits_the_focused_join_field() {
     app.update();
 
     let state = app.world().resource::<MenuState>();
-    assert_eq!(state.page, MenuPage::Lobby);
+    assert_eq!(state.page, MenuPage::Join);
+    let commands = app
+        .world()
+        .resource::<Messages<SessionCommand>>()
+        .iter_current_update_messages()
+        .cloned()
+        .collect::<Vec<_>>();
     assert_eq!(
-        state.lobby,
-        Some(LobbyView::Joining {
+        commands,
+        vec![SessionCommand::Join {
             endpoint: "192.168.1.10:7777".parse().unwrap(),
-        })
+            invite_key: InviteKey("squad passphrase".to_string()),
+        }]
     );
 }
 
@@ -149,6 +159,7 @@ fn host_action_opens_a_lobby_with_the_validated_endpoint() {
     let mut state = MenuState {
         page: MenuPage::Host,
         server_name: "Dustwind".to_string(),
+        host_invite_key: "host passphrase".to_string(),
         host_address: "192.168.1.10".to_string(),
         host_port: "7777".to_string(),
         ..default()
@@ -156,15 +167,15 @@ fn host_action_opens_a_lobby_with_the_validated_endpoint() {
 
     let command = activate_menu(&mut state, MenuAction::SubmitHost);
 
-    assert!(command.is_none());
-    assert_eq!(state.page, MenuPage::Lobby);
     assert_eq!(
-        state.lobby,
-        Some(LobbyView::Hosting {
+        command,
+        Some(MenuCommand::Host {
             server_name: "Dustwind".to_string(),
             endpoint: "192.168.1.10:7777".parse().unwrap(),
+            invite_key: InviteKey("host passphrase".to_string()),
         })
     );
+    assert_eq!(state.page, MenuPage::Host);
     assert!(state.status.is_empty());
 }
 
@@ -173,16 +184,30 @@ fn host_action_rejects_invalid_fields_without_entering_the_lobby() {
     let mut state = MenuState {
         page: MenuPage::Host,
         server_name: "Dustwind".to_string(),
+        host_invite_key: "ab".repeat(32),
         host_address: "192.168.1.10".to_string(),
         host_port: "0".to_string(),
         ..default()
     };
 
-    activate_menu(&mut state, MenuAction::SubmitHost);
+    assert!(activate_menu(&mut state, MenuAction::SubmitHost).is_none());
 
     assert_eq!(state.page, MenuPage::Host);
     assert_eq!(state.status, "INVALID PORT (1-65535)");
-    assert!(state.lobby.is_none());
+}
+
+#[test]
+fn host_action_requires_a_non_empty_invite_key() {
+    let mut state = MenuState {
+        page: MenuPage::Host,
+        server_name: "Dustwind".to_string(),
+        host_address: "192.168.1.10".to_string(),
+        host_port: "7777".to_string(),
+        ..default()
+    };
+
+    assert!(activate_menu(&mut state, MenuAction::SubmitHost).is_none());
+    assert_eq!(state.status, "ENTER AN INVITE KEY");
 }
 
 #[test]
@@ -199,6 +224,17 @@ fn join_address_defaults_to_the_default_port() {
 }
 
 #[test]
+fn invite_key_accepts_any_non_empty_string() {
+    let long_key = "é mixed ! invite key ".repeat(128);
+    assert_eq!(parse_invite_key(&long_key), Ok(InviteKey(long_key)));
+    assert_eq!(
+        parse_invite_key(" spaces and symbols !@#$ "),
+        Ok(InviteKey(" spaces and symbols !@#$ ".to_string()))
+    );
+    assert_eq!(parse_invite_key(""), Err("INVITE KEY CANNOT BE EMPTY"));
+}
+
+#[test]
 fn multiplayer_fields_filter_unsupported_text() {
     let mut state = MenuState::default();
 
@@ -208,10 +244,30 @@ fn multiplayer_fields_filter_unsupported_text() {
     for character in "Dustwind! Junction".chars() {
         push_field_char(&mut state, MenuField::ServerName, character);
     }
+    for character in "key with spaces!é".chars() {
+        push_field_char(&mut state, MenuField::JoinInviteKey, character);
+        push_field_char(&mut state, MenuField::HostInviteKey, character);
+    }
     push_field_char(&mut state, MenuField::JoinAddress, 'x');
 
     assert_eq!(state.join_address, "192.168.1.10:7777");
+    assert_eq!(state.join_invite_key, "key with spaces!é");
+    assert_eq!(state.host_invite_key, "key with spaces!é");
     assert_eq!(state.server_name, "Dustwind Junction");
+}
+
+#[test]
+fn invite_key_fields_accept_unlimited_text() {
+    let mut state = MenuState::default();
+    let key = "a".repeat(1024);
+
+    for character in key.chars() {
+        push_field_char(&mut state, MenuField::JoinInviteKey, character);
+        push_field_char(&mut state, MenuField::HostInviteKey, character);
+    }
+
+    assert_eq!(state.join_invite_key, key);
+    assert_eq!(state.host_invite_key, key);
 }
 
 #[test]

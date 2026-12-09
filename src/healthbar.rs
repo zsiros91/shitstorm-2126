@@ -1,7 +1,8 @@
 use bevy::prelude::*;
 
-use crate::combat::Health;
-use crate::player::Player;
+use crate::combat::{Dead, Health};
+use crate::player::{Player, PlayerOwner};
+use crate::session::SessionState;
 use crate::states::GameState;
 
 const HOSTILE_HEALTH_BAR_RADIUS: f32 = 220.0;
@@ -69,7 +70,8 @@ impl Plugin for HealthBarPlugin {
 fn update_health_bars(
     mut commands: Commands,
     owners: Query<(&Transform, &Health), Without<HealthBar>>,
-    player: Query<&Transform, (With<Player>, Without<HealthBar>)>,
+    session: Res<SessionState>,
+    players: Query<(&Transform, &PlayerOwner), (With<Player>, Without<HealthBar>, Without<Dead>)>,
     mut bars: Query<
         (
             Entity,
@@ -81,10 +83,11 @@ fn update_health_bars(
         With<HealthBar>,
     >,
 ) {
-    let player_position = player
-        .single()
-        .ok()
-        .map(|transform| transform.translation.xy());
+    let player_position = players
+        .iter()
+        .find(|(_, owner)| owner.0 == session.local_slot)
+        .or_else(|| players.iter().next())
+        .map(|(transform, _)| transform.translation.xy());
 
     for (entity, bar, mut transform, mut sprite, mut visibility) in &mut bars {
         let Ok((owner_transform, health)) = owners.get(bar.owner) else {

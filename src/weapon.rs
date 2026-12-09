@@ -1,19 +1,21 @@
 use bevy::prelude::*;
-use bevy::window::PrimaryWindow;
+use serde::{Deserialize, Serialize};
 
 use crate::arena::Z_BRIGHT;
 use crate::assets::GameAssets;
-use crate::combat::{BULLET_SPRITE_SIZE, Bullet, Lifetime, Velocity};
-use crate::fx::{FadeOut, ScreenShake, spawn_casing, spawn_tracer};
-use crate::player::{Aim, PLAYER_GUN_HEIGHT_OFFSET, Player};
-use crate::states::{GameSet, GameState, gameplay_active};
-use crate::ui::cursor_over_hud;
+use crate::combat::{
+    BULLET_SPRITE_SIZE, Bullet, Dead, Lifetime, ProjectileKind, ProjectileVisual, Velocity,
+};
+use crate::fx::{FadeOut, FxEvent, FxOutbox, ScreenShake, spawn_casing};
+use crate::player::{Aim, MoveIntent, PLAYER_GUN_HEIGHT_OFFSET, Player, PlayerOwner};
+use crate::session::{PlayerAction, SessionState, SlotAction, authority_active};
+use crate::states::{GameSet, GameState};
 
 const G36_MAG_SIZE: u32 = 30;
 const AA12_MAG_SIZE: u32 = 20;
 const KRISS_VECTOR_MAG_SIZE: u32 = 33;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WeaponKind {
     RifleAutoG36,
     RifleAutoAa12,
@@ -34,6 +36,27 @@ impl WeaponKind {
             Self::RifleAutoG36 => "5.56 // G36",
             Self::RifleAutoAa12 => "12G // AA12 AUTO",
             Self::SmgKrissVector => ".45 // KRISS VECTOR",
+        }
+    }
+}
+
+#[derive(Component, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WeaponState {
+    pub kind: WeaponKind,
+    pub mag: u32,
+    pub mag_size: u32,
+    pub reloading: bool,
+    pub reload_fraction: f32,
+}
+
+impl WeaponState {
+    pub fn from_weapon(weapon: &Weapon) -> Self {
+        Self {
+            kind: weapon.kind,
+            mag: weapon.mag,
+            mag_size: weapon.mag_size,
+            reloading: weapon.reloading,
+            reload_fraction: weapon.reload_fraction(),
         }
     }
 }
@@ -172,170 +195,184 @@ impl Plugin for WeaponPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(
             Update,
-            (switch_weapon, player_reload, player_fire)
+            (apply_weapon_actions, update_weapons, sync_weapon_states)
                 .chain()
                 .in_set(GameSet::Combat)
                 // spawn rounds before this frame's swept collision test, or
                 // they take a full movement step un-checked and tunnel past
                 // targets at point-blank range
                 .before(crate::combat::bullet_collision)
-                .run_if(gameplay_active),
+                .run_if(authority_active),
         );
     }
 }
 
-fn switch_weapon(keys: Res<ButtonInput<KeyCode>>, mut player: Query<&mut Weapon, With<Player>>) {
-    let Ok(mut weapon) = player.single_mut() else {
-        return;
-    };
-
-    let selected = if keys.just_pressed(KeyCode::Digit1) {
-        Some(WeaponKind::RifleAutoG36)
-    } else if keys.just_pressed(KeyCode::Digit2) {
-        Some(WeaponKind::RifleAutoAa12)
-    } else if keys.just_pressed(KeyCode::Digit3) {
-        Some(WeaponKind::SmgKrissVector)
-    } else {
-        None
-    };
-
-    if let Some(kind) = selected {
-        weapon.switch_to(kind);
-    }
-}
-
-fn player_reload(
-    time: Res<Time>,
-    keys: Res<ButtonInput<KeyCode>>,
-    mut player: Query<&mut Weapon, With<Player>>,
+fn apply_weapon_actions(
+    mut actions: MessageReader<SlotAction>,
+    mut players: Query<(&PlayerOwner, &mut Weapon), Without<Dead>>,
 ) {
-    let Ok(mut weapon) = player.single_mut() else {
-        return;
-    };
-    let dt = time.delta_secs();
-
-    if weapon.reloading {
-        weapon.reload_left -= dt;
-        if weapon.reload_left <= 0.0 {
-            weapon.reloading = false;
-            weapon.reload_left = 0.0;
-            weapon.mag = weapon.mag_size;
+    for action in actions.read() {
+        let Some((_, mut weapon)) = players.iter_mut().find(|(owner, _)| owner.0 == action.slot)
+        else {
+            continue;
+        };
+        match action.action {
+            PlayerAction::Reload => start_reload(&mut weapon),
+            PlayerAction::SwitchWeapon(slot) => {
+                if let Some(kind) = weapon_kind_from_slot(slot) {
+                    weapon.switch_to(kind);
+                }
+            }
+            PlayerAction::PlaceTurret => {}
         }
-        return;
-    }
-
-    let wants_reload = keys.just_pressed(KeyCode::KeyR) || weapon.mag == 0;
-    if wants_reload && weapon.mag < weapon.mag_size {
-        weapon.reloading = true;
-        weapon.reload_left = weapon.reload_time;
     }
 }
 
-fn player_fire(
+fn weapon_kind_from_slot(slot: u8) -> Option<WeaponKind> {
+    match slot {
+        1 => Some(WeaponKind::RifleAutoG36),
+        2 => Some(WeaponKind::RifleAutoAa12),
+        3 => Some(WeaponKind::SmgKrissVector),
+        _ => None,
+    }
+}
+
+fn start_reload(weapon: &mut Weapon) {
+    if weapon.reloading || weapon.mag >= weapon.mag_size {
+        return;
+    }
+    weapon.reloading = true;
+    weapon.reload_left = weapon.reload_time;
+}
+
+#[allow(clippy::too_many_arguments)]
+fn update_weapons(
     time: Res<Time>,
-    mouse: Res<ButtonInput<MouseButton>>,
-    window: Single<&Window, With<PrimaryWindow>>,
     assets: Res<GameAssets>,
-    mut images: ResMut<Assets<Image>>,
     mut commands: Commands,
     mut shake: ResMut<ScreenShake>,
-    mut player: Query<(&Transform, &Aim, &mut Weapon), With<Player>>,
+    mut fx: ResMut<FxOutbox>,
+    mut players: Query<(&Transform, &Aim, &MoveIntent, &mut Weapon), (With<Player>, Without<Dead>)>,
 ) {
-    let Ok((transform, aim, mut weapon)) = player.single_mut() else {
-        return;
-    };
     let dt = time.delta_secs();
 
-    weapon.cooldown = (weapon.cooldown - dt).max(0.0);
-    if weapon.reloading || weapon.cooldown > 0.0 {
-        return;
-    }
-    if !mouse.pressed(MouseButton::Left) || cursor_over_hud(&window) {
-        return;
-    }
-    if weapon.mag == 0 {
-        return;
-    }
+    for (transform, aim, intent, mut weapon) in &mut players {
+        weapon.cooldown = (weapon.cooldown - dt).max(0.0);
 
-    weapon.cooldown = weapon.fire_interval;
-    weapon.mag -= 1;
+        if weapon.reloading {
+            weapon.reload_left -= dt;
+            if weapon.reload_left <= 0.0 {
+                weapon.reloading = false;
+                weapon.reload_left = 0.0;
+                weapon.mag = weapon.mag_size;
+            }
+        } else if weapon.mag == 0 {
+            start_reload(&mut weapon);
+        }
 
-    let origin = transform.translation.xy() + Vec2::Y * PLAYER_GUN_HEIGHT_OFFSET;
-    let aim_direction = Vec2::from_angle(aim.angle);
-    let muzzle = origin + aim_direction * weapon.muzzle_offset;
+        if weapon.reloading || weapon.cooldown > 0.0 || !intent.fire || weapon.mag == 0 {
+            continue;
+        }
 
-    for _ in 0..weapon.pellet_count {
-        let spread = shot_spread(weapon.kind, weapon.spread, fastrand::f32(), fastrand::f32());
-        let angle = aim.angle + spread;
-        let direction = Vec2::from_angle(angle);
-        let pellet_muzzle = origin + direction * weapon.muzzle_offset;
+        weapon.cooldown = weapon.fire_interval;
+        weapon.mag -= 1;
 
+        let origin = transform.translation.xy() + Vec2::Y * PLAYER_GUN_HEIGHT_OFFSET;
+        let aim_direction = Vec2::from_angle(aim.angle);
+        let muzzle = origin + aim_direction * weapon.muzzle_offset;
+
+        for _ in 0..weapon.pellet_count {
+            let spread = shot_spread(weapon.kind, weapon.spread, fastrand::f32(), fastrand::f32());
+            let angle = aim.angle + spread;
+            let direction = Vec2::from_angle(angle);
+            let pellet_muzzle = origin + direction * weapon.muzzle_offset;
+
+            commands.spawn((
+                Sprite {
+                    image: assets.bullet.clone(),
+                    custom_size: Some(BULLET_SPRITE_SIZE),
+                    color: Color::srgb(1.0, 0.94, 0.72),
+                    ..default()
+                },
+                Transform::from_xyz(pellet_muzzle.x, pellet_muzzle.y, Z_BRIGHT)
+                    .with_rotation(Quat::from_rotation_z(angle)),
+                Velocity(direction * weapon.bullet_speed),
+                Bullet {
+                    damage: weapon.damage,
+                    radius: weapon.bullet_radius,
+                    knockback: weapon.knockback,
+                    friendly: true,
+                },
+                crate::combat::BulletPenetration::new(weapon.penetration),
+                ProjectileVisual {
+                    kind: ProjectileKind::Player,
+                },
+                Lifetime(weapon.range / weapon.bullet_speed),
+                DespawnOnExit(GameState::Playing),
+            ));
+        }
+
+        // muzzle flash sprite
+        let muzzle_color = Color::srgb(1.0, 0.86, 0.5);
         commands.spawn((
             Sprite {
-                image: assets.bullet.clone(),
-                custom_size: Some(BULLET_SPRITE_SIZE),
-                color: Color::srgb(1.0, 0.94, 0.72),
+                image: assets.muzzle_flash.clone(),
+                custom_size: Some(Vec2::splat(26.0)),
+                color: muzzle_color,
                 ..default()
             },
-            Transform::from_xyz(pellet_muzzle.x, pellet_muzzle.y, Z_BRIGHT)
-                .with_rotation(Quat::from_rotation_z(angle)),
-            Velocity(direction * weapon.bullet_speed),
-            Bullet {
-                damage: weapon.damage,
-                radius: weapon.bullet_radius,
-                knockback: weapon.knockback,
-                friendly: true,
+            Transform::from_xyz(muzzle.x, muzzle.y, Z_BRIGHT + 1.0)
+                .with_rotation(Quat::from_rotation_z(aim.angle)),
+            FadeOut {
+                timer: 0.05,
+                duration: 0.05,
             },
-            crate::combat::BulletPenetration::new(weapon.penetration),
-            Lifetime(weapon.range / weapon.bullet_speed),
             DespawnOnExit(GameState::Playing),
         ));
+        fx.add(FxEvent::muzzle_flash(muzzle, aim.angle, muzzle_color, 26.0));
+        // ejected casing
+        let eject = Vec2::from_angle(aim.angle + std::f32::consts::FRAC_PI_2);
+        let speed = 40.0 + fastrand::f32() * 45.0;
+        let casing_rotation = fastrand::f32() * std::f32::consts::TAU;
+        let casing_velocity = eject * speed;
+        spawn_casing(
+            &mut commands,
+            assets.casing.clone(),
+            origin,
+            casing_rotation,
+            casing_velocity,
+            0.5,
+        );
+        fx.add(FxEvent::casing(
+            origin,
+            casing_rotation,
+            casing_velocity,
+            0.5,
+        ));
+
+        let shot_shake = match weapon.kind {
+            WeaponKind::RifleAutoG36 => 0.035,
+            WeaponKind::RifleAutoAa12 => 0.075,
+            WeaponKind::SmgKrissVector => 0.045,
+        };
+        shake.add(shot_shake);
+        fx.add(FxEvent::shake(shot_shake));
     }
+}
 
-    // spawn_tracer(
-    //     &mut commands,
-    //     &mut images,
-    //     &assets,ds
-    //     muzzle,
-    //     muzzle + aim_direction * 46.0,
-    //     Color::srgba(1.0, 0.9, 0.6, 0.7),
-    //     2.0,
-    //     0.05,
-    // );
-
-    // muzzle flash sprite
-    commands.spawn((
-        Sprite {
-            image: assets.muzzle_flash.clone(),
-            custom_size: Some(Vec2::splat(26.0)),
-            color: Color::srgb(1.0, 0.86, 0.5),
-            ..default()
-        },
-        Transform::from_xyz(muzzle.x, muzzle.y, Z_BRIGHT + 1.0)
-            .with_rotation(Quat::from_rotation_z(aim.angle)),
-        FadeOut {
-            timer: 0.05,
-            duration: 0.05,
-        },
-        DespawnOnExit(GameState::Playing),
-    ));
-    // ejected casing
-    let eject = Vec2::from_angle(aim.angle + std::f32::consts::FRAC_PI_2);
-    let speed = 40.0 + fastrand::f32() * 45.0;
-    spawn_casing(
-        &mut commands,
-        assets.casing.clone(),
-        origin,
-        fastrand::f32() * std::f32::consts::TAU,
-        eject * speed,
-        0.5,
-    );
-
-    shake.add(match weapon.kind {
-        WeaponKind::RifleAutoG36 => 0.035,
-        WeaponKind::RifleAutoAa12 => 0.075,
-        WeaponKind::SmgKrissVector => 0.045,
-    });
+fn sync_weapon_states(
+    session: Res<SessionState>,
+    players: Query<(&Weapon, &mut WeaponState), Without<Dead>>,
+) {
+    if session.is_client() {
+        return;
+    }
+    for (weapon, mut state) in players {
+        let next = WeaponState::from_weapon(weapon);
+        if *state != next {
+            *state = next;
+        }
+    }
 }
 
 fn triangular_spread(spread: f32, sample_a: f32, sample_b: f32) -> f32 {
