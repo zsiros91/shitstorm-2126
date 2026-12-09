@@ -209,6 +209,8 @@ impl SessionState {
     }
 }
 
+use crate::interaction::InteractKind;
+
 /// Longest frame time a single client input may cover, so a hitch or a bad
 /// packet cannot move a player further than a normal step would.
 pub const MAX_INPUT_DT: f32 = 0.1;
@@ -223,6 +225,8 @@ pub struct PlayerInput {
     pub sprint: bool,
     pub aim: f32,
     pub fire: bool,
+    /// Maintenance / heal key currently held, applied by the host.
+    pub interact: Option<InteractKind>,
 }
 
 /// Last client input simulated by the host and the motion state it left behind.

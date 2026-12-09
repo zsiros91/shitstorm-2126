@@ -9,8 +9,9 @@ use bevy_replicon::shared::replication::{
 };
 
 use crate::arena::y_sort;
-use crate::collision::{Collider, StaticCollider};
+use crate::collision::{Collider, StaticColliders};
 use crate::combat::Dead;
+use crate::interaction::InteractIntent;
 use crate::player::{
     Aim, MoveIntent, MoveVelocity, Player, PlayerOwner, Stamina, WalkAnim, advance_player_walk,
     step_player_motion,
@@ -77,12 +78,15 @@ pub(super) fn ignore_server_write<C: Component>(
 }
 
 pub(super) fn add_systems(app: &mut App) {
-    app.init_resource::<ClientInputSeq>()
+    // Prediction collides against the same static grid the host uses.
+    app.init_resource::<StaticColliders>()
+        .init_resource::<ClientInputSeq>()
         .add_systems(PreUpdate, interpolate_remote.after(ClientSystems::Receive))
         .add_systems(
             Update,
             send_client_input
                 .after(crate::player::capture_player_input)
+                .after(crate::interaction::capture_interact_input)
                 .in_set(GameSet::Input)
                 .run_if(gameplay_active)
                 .run_if(is_client),
@@ -118,6 +122,7 @@ fn send_client_input(
             &PlayerOwner,
             &MoveIntent,
             &Aim,
+            &InteractIntent,
             Option<&mut ClientPrediction>,
         ),
         (With<Player>, Without<Dead>),
@@ -125,9 +130,9 @@ fn send_client_input(
     mut input_seq: ResMut<ClientInputSeq>,
     mut inputs: MessageWriter<PlayerInput>,
 ) {
-    let Some((_, intent, aim, prediction)) = players
+    let Some((_, intent, aim, interact, prediction)) = players
         .iter_mut()
-        .find(|(owner, _, _, _)| owner.0 == session.local_slot)
+        .find(|(owner, _, _, _, _)| owner.0 == session.local_slot)
     else {
         return;
     };
@@ -143,6 +148,7 @@ fn send_client_input(
         sprint: intent.sprint,
         aim: aim.angle,
         fire: intent.fire,
+        interact: interact.0,
     };
     inputs.write(input);
 
@@ -185,16 +191,9 @@ fn client_predict_player(
         ),
         (With<Player>, Without<Dead>),
     >,
-    statics: Query<(&Transform, &StaticCollider), Without<Player>>,
-    mut static_colliders: Local<Vec<(Vec2, Collider)>>,
+    colliders: Res<StaticColliders>,
+    mut nearby: Local<Vec<(Vec2, Collider)>>,
 ) {
-    static_colliders.clear();
-    static_colliders.extend(
-        statics
-            .iter()
-            .map(|(transform, collider)| (transform.translation.xy(), collider.0)),
-    );
-
     for (
         owner,
         mut transform,
@@ -234,7 +233,8 @@ fn client_predict_player(
                     &mut stamina,
                     &mut velocity,
                     input,
-                    &static_colliders,
+                    &colliders,
+                    &mut nearby,
                 );
             }
         } else if let Some(latest) = prediction.history.back() {
@@ -243,7 +243,8 @@ fn client_predict_player(
                 &mut stamina,
                 &mut velocity,
                 latest,
-                &static_colliders,
+                &colliders,
+                &mut nearby,
             );
         }
 
@@ -262,13 +263,19 @@ fn predict_step(
     stamina: &mut Stamina,
     velocity: &mut MoveVelocity,
     input: &PlayerInput,
-    static_colliders: &[(Vec2, Collider)],
+    colliders: &StaticColliders,
+    nearby: &mut Vec<(Vec2, Collider)>,
 ) -> bool {
     let intent = MoveIntent {
         dir: input.movement.clamp_length_max(1.0),
         sprint: input.sprint,
         fire: input.fire,
     };
+    colliders.collect_near(
+        transform.translation.xy(),
+        crate::player::COLLISION_QUERY_RADIUS,
+        nearby,
+    );
     step_player_motion(
         transform,
         stamina,
@@ -276,7 +283,7 @@ fn predict_step(
         &intent,
         PLAYER_BODY_RADIUS,
         input.dt,
-        static_colliders,
+        nearby,
     )
     .sprinting
 }

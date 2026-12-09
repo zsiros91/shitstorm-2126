@@ -79,8 +79,8 @@ impl FromWorld for GameAssets {
                 .resource_mut::<Assets<TextureAtlasLayout>>()
                 .add(TextureAtlasLayout::from_grid(
                     UVec2::splat(32),
-                    4,
-                    2,
+                    crate::player::PLAYER_ATLAS_COLUMNS as u32,
+                    crate::player::PLAYER_ATLAS_ROWS as u32,
                     None,
                     None,
                 ));

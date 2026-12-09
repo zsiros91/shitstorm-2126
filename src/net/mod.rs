@@ -13,10 +13,11 @@ use bevy_replicon_renet::{
     renet::ConnectionConfig,
 };
 
-use crate::combat::{Bullet, Dead, Health, ProjectileVisual};
+use crate::combat::{Bullet, Dead, Health, ProjectileLaunch, ProjectileVisual, Velocity};
 use crate::enemy::{Enemy, EnemyVisual};
 use crate::fx::{FxEvent, FxInbox, FxOutbox};
 use crate::gameplay::{ActiveGameMode, MatchStats, ObjectiveStatus};
+use crate::interaction::{InteractIntent, InteractProgress};
 use crate::player::{
     Aim, InputQueue, MoveIntent, Player, PlayerOwner, QueuedInput, Stamina, WalkAnim,
 };
@@ -25,7 +26,7 @@ use crate::session::{
     PlayerAction, PlayerInput, PlayerSlot, SessionPhase, SessionRole, SessionState, SlotAction,
 };
 use crate::states::{GameSet, GameState};
-use crate::turret::{Turret, TurretState};
+use crate::turret::{Battery, Turret, TurretState};
 use crate::weapon::WeaponState;
 
 mod client;
@@ -49,7 +50,7 @@ struct ClientInputWatchdog {
 }
 
 #[derive(Component)]
-struct DisconnectedPlayer {
+pub(crate) struct DisconnectedPlayer {
     was_dead: bool,
 }
 
@@ -58,7 +59,10 @@ pub struct NetPlugin;
 impl Plugin for NetPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins((RepliconPlugins, RepliconRenetPlugins))
-            .replicate::<Transform>()
+            // Projectiles fly in a straight line, so clients get their launch state once
+            // (`ProjectileLaunch`) instead of a `Transform` update every tick.
+            .replicate_filtered::<Transform, Without<Bullet>>()
+            .replicate::<ProjectileLaunch>()
             .replicate::<Player>()
             .replicate::<PlayerOwner>()
             .replicate::<Health>()
@@ -70,6 +74,8 @@ impl Plugin for NetPlugin {
             .replicate::<EnemyVisual>()
             .replicate::<ProjectileVisual>()
             .replicate::<TurretState>()
+            .replicate::<Battery>()
+            .replicate::<InteractProgress>()
             .replicate::<InputAck>()
             .register_marker::<PredictedLocal>()
             .set_marker_fns::<PredictedLocal, Transform>(
@@ -680,6 +686,7 @@ fn apply_client_input(
         ),
         Without<Dead>,
     >,
+    mut interactions: Query<(&PlayerOwner, &mut InteractIntent), (With<Player>, Without<Dead>)>,
 ) {
     watchdog.seconds_since_input =
         (watchdog.seconds_since_input + time.delta_secs()).min(CLIENT_INPUT_TIMEOUT_SECONDS);
@@ -715,20 +722,33 @@ fn apply_client_input(
         if let Some(mut ack) = ack {
             ack.seq = message.seq;
         }
+        if let Some((_, mut interact)) = interactions
+            .iter_mut()
+            .find(|(owner, _)| owner.0 == PlayerSlot::Client)
+        {
+            interact.set_if_neq(InteractIntent(message.interact));
+        }
         accepted_input = true;
     }
 
     if accepted_input {
         watchdog.seconds_since_input = 0.0;
-    } else if watchdog.seconds_since_input >= CLIENT_INPUT_TIMEOUT_SECONDS
-        && let Some((_, _, mut intent, _, _, _)) = players
+    } else if watchdog.seconds_since_input >= CLIENT_INPUT_TIMEOUT_SECONDS {
+        if let Some((_, _, mut intent, _, _, _)) = players
             .iter_mut()
             .find(|(_, owner, _, _, _, _)| owner.0 == PlayerSlot::Client)
-        && (intent.dir != Vec2::ZERO || intent.sprint || intent.fire)
-    {
-        intent.dir = Vec2::ZERO;
-        intent.sprint = false;
-        intent.fire = false;
+            && (intent.dir != Vec2::ZERO || intent.sprint || intent.fire)
+        {
+            intent.dir = Vec2::ZERO;
+            intent.sprint = false;
+            intent.fire = false;
+        }
+        if let Some((_, mut interact)) = interactions
+            .iter_mut()
+            .find(|(owner, _)| owner.0 == PlayerSlot::Client)
+        {
+            interact.set_if_neq(InteractIntent::default());
+        }
     }
 }
 
@@ -769,10 +789,12 @@ fn mark_enemies(mut commands: Commands, enemies: Query<Entity, (Added<Enemy>, Wi
 
 fn mark_projectiles(
     mut commands: Commands,
-    projectiles: Query<Entity, (Added<Bullet>, With<ProjectileVisual>)>,
+    projectiles: Query<(Entity, &Transform, &Velocity), (Added<Bullet>, With<ProjectileVisual>)>,
 ) {
-    for entity in &projectiles {
-        commands.entity(entity).insert(Replicated);
+    for (entity, transform, velocity) in &projectiles {
+        commands
+            .entity(entity)
+            .insert((Replicated, ProjectileLaunch::new(transform, velocity.0)));
     }
 }
 

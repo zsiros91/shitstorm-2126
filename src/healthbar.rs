@@ -1,3 +1,4 @@
+use bevy::color::Mix;
 use bevy::prelude::*;
 
 use crate::combat::{Dead, Health};
@@ -6,6 +7,7 @@ use crate::session::SessionState;
 use crate::states::GameState;
 
 const HOSTILE_HEALTH_BAR_RADIUS: f32 = 220.0;
+const BAR_FLASH_SECONDS: f32 = 0.15;
 
 #[derive(Component)]
 pub struct HealthBar {
@@ -14,6 +16,17 @@ pub struct HealthBar {
     pub offset_y: f32,
     pub fill: bool,
     pub hostile: bool,
+    /// Only drawn while the owner is missing health (used for the partner's bar).
+    pub hurt_only: bool,
+}
+
+/// Briefly brightens a bar's fill whenever it grows, so restoring health, ammo or
+/// battery is visible. Put on the fill sprite; it follows the sprite's width, so any
+/// bar gets it without knowing what it measures.
+#[derive(Component, Default)]
+pub struct BarFlash {
+    last_width: Option<f32>,
+    timer: f32,
 }
 
 pub fn spawn_health_bar(
@@ -23,6 +36,31 @@ pub fn spawn_health_bar(
     width: f32,
     offset_y: f32,
     hostile: bool,
+) {
+    spawn_bar_pair(
+        commands,
+        owner,
+        owner_position,
+        width,
+        offset_y,
+        hostile,
+        false,
+    );
+}
+
+/// Health bar above the other player; it only appears once they are hurt or down.
+pub fn spawn_partner_health_bar(commands: &mut Commands, owner: Entity, owner_position: Vec2) {
+    spawn_bar_pair(commands, owner, owner_position, 26.0, 25.0, false, true);
+}
+
+fn spawn_bar_pair(
+    commands: &mut Commands,
+    owner: Entity,
+    owner_position: Vec2,
+    width: f32,
+    offset_y: f32,
+    hostile: bool,
+    hurt_only: bool,
 ) {
     commands.spawn((
         Sprite::from_color(
@@ -36,6 +74,7 @@ pub fn spawn_health_bar(
             offset_y,
             fill: false,
             hostile,
+            hurt_only,
         },
         DespawnOnExit(GameState::Playing),
     ));
@@ -54,7 +93,9 @@ pub fn spawn_health_bar(
             offset_y,
             fill: true,
             hostile,
+            hurt_only,
         },
+        BarFlash::default(),
         DespawnOnExit(GameState::Playing),
     ));
 }
@@ -63,13 +104,35 @@ pub struct HealthBarPlugin;
 
 impl Plugin for HealthBarPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, update_health_bars);
+        // After every system that sets bar colours this frame, right before rendering.
+        app.add_systems(Update, update_health_bars)
+            .add_systems(PostUpdate, flash_growing_bars);
     }
 }
 
+pub fn flash_growing_bars(time: Res<Time>, mut bars: Query<(&mut BarFlash, &mut Sprite)>) {
+    for (mut flash, mut sprite) in &mut bars {
+        let width = sprite.custom_size.map(|size| size.x);
+        if let (Some(last), Some(width)) = (flash.last_width, width)
+            && width > last + 0.05
+        {
+            flash.timer = BAR_FLASH_SECONDS;
+        }
+        flash.last_width = width;
+
+        if flash.timer > 0.0 {
+            flash.timer = (flash.timer - time.delta_secs()).max(0.0);
+            sprite.color = sprite
+                .color
+                .mix(&Color::WHITE, flash.timer / BAR_FLASH_SECONDS);
+        }
+    }
+}
+
+#[allow(clippy::type_complexity)]
 fn update_health_bars(
     mut commands: Commands,
-    owners: Query<(&Transform, &Health), Without<HealthBar>>,
+    owners: Query<(&Transform, &Health, Option<&Visibility>), Without<HealthBar>>,
     session: Res<SessionState>,
     players: Query<(&Transform, &PlayerOwner), (With<Player>, Without<HealthBar>, Without<Dead>)>,
     mut bars: Query<
@@ -90,7 +153,7 @@ fn update_health_bars(
         .map(|(transform, _)| transform.translation.xy());
 
     for (entity, bar, mut transform, mut sprite, mut visibility) in &mut bars {
-        let Ok((owner_transform, health)) = owners.get(bar.owner) else {
+        let Ok((owner_transform, health, owner_visibility)) = owners.get(bar.owner) else {
             commands.entity(entity).despawn();
             continue;
         };
@@ -99,7 +162,11 @@ fn update_health_bars(
         let position = owner_transform.translation.xy();
         let player_distance =
             player_position.map(|player_position| player_position.distance(position));
-        *visibility = if should_show_health_bar(bar.hostile, health, player_distance) {
+        let owner_hidden = owner_visibility == Some(&Visibility::Hidden);
+        *visibility = if !owner_hidden
+            && should_show_health_bar(bar.hostile, health, player_distance)
+            && (!bar.hurt_only || !health.is_full())
+        {
             Visibility::Visible
         } else {
             Visibility::Hidden

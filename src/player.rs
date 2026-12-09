@@ -7,9 +7,12 @@ use serde::{Deserialize, Serialize};
 use crate::arena::{PLAYER_SPAWNS, y_sort};
 use crate::assets::GameAssets;
 use crate::camera::OffscreenRenderCamera;
-use crate::collision::{Collider, StaticCollider, move_circle_with_collisions};
+use crate::collision::{Collider, StaticColliders, move_circle_with_collisions};
 use crate::combat::{Dead, Health, HitFlash, Hurtbox};
 use crate::fx::{FxEvent, FxOutbox, spawn_dust};
+use crate::healthbar::spawn_partner_health_bar;
+use crate::interaction::InteractIntent;
+use crate::net::DisconnectedPlayer;
 use crate::session::{
     InputAck, PlayerAction, PlayerSlot, SessionRole, SessionState, SlotAction, authority_active,
 };
@@ -18,6 +21,9 @@ use crate::ui::cursor_over_hud;
 use crate::weapon::{Weapon, WeaponKind, WeaponState};
 
 const PLAYER_BODY_RADIUS: f32 = 5.0;
+/// Area around a moving player searched for static colliders. A single step covers at
+/// most a few world units, so one grid cell of margin is plenty.
+pub(crate) const COLLISION_QUERY_RADIUS: f32 = 64.0;
 const PLAYER_HURTBOX_HALF_SIZE: Vec2 = Vec2::new(5.0, 9.0);
 pub(crate) const PLAYER_SIZE: Vec2 = Vec2::new(32.0, 32.0);
 pub const PLAYER_GUN_HEIGHT_OFFSET: f32 = 5.0;
@@ -28,9 +34,20 @@ const STAMINA_DRAIN: f32 = 30.0;
 const STAMINA_REGEN: f32 = 22.0;
 const IDLE_ANIMATION_STEP: f32 = 0.45;
 const WALK_FRAME_COUNT: usize = 4;
-const WALK_ATLAS_OFFSET: usize = 4;
+const HURT_FRAME_COUNT: usize = 2;
+const HURT_DURATION: f32 = 0.3;
+
+/// Player sheet: one 32px cell per frame, one row per animation.
+pub(crate) const PLAYER_ATLAS_COLUMNS: usize = 7;
+pub(crate) const PLAYER_ATLAS_ROWS: usize = 5;
+const ROW_IDLE: usize = 0;
+const ROW_WALK: usize = 1;
+const ROW_SPRINT: usize = 2;
+const ROW_HURT: usize = 3;
+const ROW_DEAD: usize = 4;
 
 #[derive(Component, Serialize, Deserialize)]
+#[require(InteractIntent)]
 pub struct Player;
 
 /// Which co-op slot controls this player.
@@ -44,6 +61,7 @@ pub struct WalkAnim {
     pub frame: usize,
     pub dir: usize,
     pub moving: bool,
+    pub sprinting: bool,
 }
 
 impl Default for WalkAnim {
@@ -53,21 +71,48 @@ impl Default for WalkAnim {
             frame: 0,
             dir: 0,
             moving: false,
+            sprinting: false,
         }
     }
 }
 
-pub(crate) fn player_atlas_index(walk: &WalkAnim) -> usize {
-    if walk.moving {
-        WALK_ATLAS_OFFSET + walk.frame
-    } else {
-        walk.frame
+/// Short "hurt" pose after losing health. Derived from `Health`, which is
+/// replicated, so host and client show it without extra network traffic.
+#[derive(Component, Default)]
+pub(crate) struct PlayerHurt {
+    timer: f32,
+    last_health: Option<f32>,
+}
+
+impl PlayerHurt {
+    /// Hurt frame to show, if the pose is active: impact first, then recovery.
+    fn frame(&self) -> Option<usize> {
+        (self.timer > 0.0).then(|| {
+            let elapsed = (HURT_DURATION - self.timer) / HURT_DURATION;
+            ((elapsed * HURT_FRAME_COUNT as f32) as usize).min(HURT_FRAME_COUNT - 1)
+        })
     }
 }
 
-pub(crate) fn set_player_atlas_frame(sprite: &mut Sprite, walk: &WalkAnim) {
+pub(crate) fn player_atlas_index(walk: &WalkAnim, hurt: Option<usize>, dead: bool) -> usize {
+    let (row, frame) = if dead {
+        (ROW_DEAD, 0)
+    } else if let Some(frame) = hurt {
+        (ROW_HURT, frame)
+    } else if walk.moving {
+        (
+            if walk.sprinting { ROW_SPRINT } else { ROW_WALK },
+            walk.frame,
+        )
+    } else {
+        (ROW_IDLE, walk.frame)
+    };
+    row * PLAYER_ATLAS_COLUMNS + frame
+}
+
+fn set_player_atlas_frame(sprite: &mut Sprite, index: usize) {
     if let Some(atlas) = &mut sprite.texture_atlas {
-        atlas.index = player_atlas_index(walk);
+        atlas.index = index;
     }
 }
 
@@ -161,7 +206,11 @@ impl Plugin for PlayerPlugin {
             )
             .add_systems(
                 Update,
-                (player_aim_visual, hide_dead_players)
+                (
+                    update_player_hurt.before(player_aim_visual),
+                    player_aim_visual,
+                    dead_player_visual,
+                )
                     .after(capture_player_input)
                     .in_set(GameSet::Input)
                     .run_if(gameplay_active),
@@ -187,7 +236,7 @@ fn spawn_players(
 
     for &slot in slots {
         if !players.iter().any(|owner| owner.0 == slot) {
-            spawn_player(&mut commands, &assets, slot);
+            spawn_player(&mut commands, &assets, slot, session.local_slot);
         }
     }
 }
@@ -203,11 +252,21 @@ fn spawn_rejoined_client(
         .iter()
         .any(|player| player.slot == PlayerSlot::Client);
     if client_is_expected && !players.iter().any(|owner| owner.0 == PlayerSlot::Client) {
-        spawn_player(&mut commands, &assets, PlayerSlot::Client);
+        spawn_player(
+            &mut commands,
+            &assets,
+            PlayerSlot::Client,
+            session.local_slot,
+        );
     }
 }
 
-fn spawn_player(commands: &mut Commands, assets: &GameAssets, slot: PlayerSlot) {
+fn spawn_player(
+    commands: &mut Commands,
+    assets: &GameAssets,
+    slot: PlayerSlot,
+    local_slot: PlayerSlot,
+) {
     let position = PLAYER_SPAWNS[slot as usize];
     let weapon = Weapon::rifle_auto_g36();
     let weapon_state = WeaponState::from_weapon(&weapon);
@@ -241,7 +300,7 @@ fn spawn_player(commands: &mut Commands, assets: &GameAssets, slot: PlayerSlot) 
             weapon,
             DespawnOnExit(GameState::Playing),
         ))
-        .insert(weapon_state)
+        .insert((weapon_state, PlayerHurt::default()))
         .id();
     commands.entity(entity).with_children(|parent| {
         parent.spawn((
@@ -259,6 +318,11 @@ fn spawn_player(commands: &mut Commands, assets: &GameAssets, slot: PlayerSlot) 
             PlayerGun,
         ));
     });
+
+    // Only the other player gets a bar here; the local player has the HUD.
+    if slot != local_slot {
+        spawn_partner_health_bar(commands, entity, position);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -371,7 +435,7 @@ fn read_actions(keys: &ButtonInput<KeyCode>) -> impl Iterator<Item = PlayerActio
     switch.into_iter().chain(reload).chain(turret)
 }
 
-fn player_move(
+pub(crate) fn player_move(
     time: Res<Time>,
     mut commands: Commands,
     assets: Res<GameAssets>,
@@ -390,8 +454,8 @@ fn player_move(
         ),
         (With<Player>, Without<Dead>),
     >,
-    statics: Query<(&Transform, &StaticCollider), Without<Player>>,
-    mut static_colliders: Local<Vec<(Vec2, Collider)>>,
+    colliders: Res<StaticColliders>,
+    mut nearby: Local<Vec<(Vec2, Collider)>>,
     mut dust_timers: Local<Vec<f32>>,
     mut steps: Local<Vec<(MoveIntent, f32)>>,
 ) {
@@ -399,13 +463,6 @@ fn player_move(
     if dust_timers.len() < players.iter().count() {
         dust_timers.resize(players.iter().count(), 0.0);
     }
-
-    static_colliders.clear();
-    static_colliders.extend(
-        statics
-            .iter()
-            .map(|(static_transform, collider)| (static_transform.translation.xy(), collider.0)),
-    );
 
     for (
         index,
@@ -433,6 +490,11 @@ fn player_move(
         }
 
         for &(intent, dt) in steps.iter() {
+            colliders.collect_near(
+                transform.translation.xy(),
+                COLLISION_QUERY_RADIUS,
+                &mut nearby,
+            );
             let step = step_player_motion(
                 &mut transform,
                 &mut stamina,
@@ -440,7 +502,7 @@ fn player_move(
                 &intent,
                 collider.radius(),
                 dt,
-                &static_colliders,
+                &nearby,
             );
 
             if step.sprinting {
@@ -467,7 +529,6 @@ fn player_move(
             };
             ack.set_if_neq(motion);
         }
-        set_player_atlas_frame(&mut sprite, &walk);
         sprite.custom_size = Some(PLAYER_SIZE);
     }
 }
@@ -536,6 +597,7 @@ pub(crate) fn advance_player_walk(walk: &mut WalkAnim, speed: f32, sprinting: bo
             walk.timer = 0.0;
             walk.frame = 0;
         }
+        walk.sprinting = sprinting;
         walk.timer += dt;
         let step = if sprinting { 0.085 } else { 0.12 };
         if walk.timer >= step {
@@ -548,6 +610,7 @@ pub(crate) fn advance_player_walk(walk: &mut WalkAnim, speed: f32, sprinting: bo
             walk.timer = 0.0;
             walk.frame = 0;
         }
+        walk.sprinting = false;
         walk.timer += dt;
         if walk.timer >= IDLE_ANIMATION_STEP {
             walk.timer %= IDLE_ANIMATION_STEP;
@@ -556,23 +619,56 @@ pub(crate) fn advance_player_walk(walk: &mut WalkAnim, speed: f32, sprinting: bo
     }
 }
 
+fn update_player_hurt(
+    time: Res<Time>,
+    mut players: Query<(&Health, &mut PlayerHurt), With<Player>>,
+) {
+    for (health, mut hurt) in &mut players {
+        hurt.timer = (hurt.timer - time.delta_secs()).max(0.0);
+        if let Some(last) = hurt.last_health
+            && health.current > 0.0
+            && health.current < last - 0.01
+        {
+            hurt.timer = HURT_DURATION;
+        }
+        if hurt.last_health != Some(health.current) {
+            hurt.last_health = Some(health.current);
+        }
+    }
+}
+
+#[allow(clippy::type_complexity)]
 pub(crate) fn player_aim_visual(
     assets: Res<GameAssets>,
     mut players: Query<
-        (&WalkAnim, &mut Sprite, &Aim, &WeaponState, &Children),
+        (
+            &WalkAnim,
+            Option<&PlayerHurt>,
+            &mut Sprite,
+            &mut Visibility,
+            &Aim,
+            &WeaponState,
+            &Children,
+        ),
         (With<Player>, Without<Dead>),
     >,
-    mut guns: Query<(&mut Sprite, &mut Transform), (With<PlayerGun>, Without<Player>)>,
+    mut guns: Query<
+        (&mut Sprite, &mut Transform, &mut Visibility),
+        (With<PlayerGun>, Without<Player>),
+    >,
 ) {
-    for (walk, mut sprite, aim, weapon, children) in &mut players {
+    for (walk, hurt, mut sprite, mut visibility, aim, weapon, children) in &mut players {
         let looking_left = aim.angle.cos() < -0.001;
-        set_player_atlas_frame(&mut sprite, walk);
+        let hurt_frame = hurt.and_then(PlayerHurt::frame);
+        set_player_atlas_frame(&mut sprite, player_atlas_index(walk, hurt_frame, false));
         sprite.flip_x = looking_left;
+        visibility.set_if_neq(Visibility::Inherited);
 
         for child in children.iter() {
-            let Ok((mut gun_sprite, mut gun)) = guns.get_mut(child) else {
+            let Ok((mut gun_sprite, mut gun, mut gun_visibility)) = guns.get_mut(child) else {
                 continue;
             };
+            gun_visibility.set_if_neq(Visibility::Inherited);
             gun_sprite.image = match weapon.kind {
                 WeaponKind::RifleAutoG36 => assets.rifle_auto_g36.clone(),
                 WeaponKind::RifleAutoAa12 => assets.rifle_auto_aa12.clone(),
@@ -588,9 +684,36 @@ pub(crate) fn player_aim_visual(
     }
 }
 
-fn hide_dead_players(mut players: Query<&mut Visibility, (With<Player>, With<Dead>)>) {
-    for mut visibility in &mut players {
-        *visibility = Visibility::Hidden;
+/// Fallen players stay where they died, shown in the dead pose without a gun.
+/// A guest who left the match has no body to show.
+#[allow(clippy::type_complexity)]
+fn dead_player_visual(
+    mut players: Query<
+        (
+            &WalkAnim,
+            &mut Sprite,
+            &mut Visibility,
+            &Aim,
+            &Children,
+            Has<DisconnectedPlayer>,
+        ),
+        (With<Player>, With<Dead>),
+    >,
+    mut guns: Query<&mut Visibility, (With<PlayerGun>, Without<Player>)>,
+) {
+    for (walk, mut sprite, mut visibility, aim, children, disconnected) in &mut players {
+        set_player_atlas_frame(&mut sprite, player_atlas_index(walk, None, true));
+        sprite.flip_x = aim.angle.cos() < -0.001;
+        visibility.set_if_neq(if disconnected {
+            Visibility::Hidden
+        } else {
+            Visibility::Inherited
+        });
+        for child in children.iter() {
+            if let Ok(mut gun_visibility) = guns.get_mut(child) {
+                gun_visibility.set_if_neq(Visibility::Hidden);
+            }
+        }
     }
 }
 

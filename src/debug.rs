@@ -9,7 +9,9 @@ use crate::collision::{Collider, StaticCollider};
 use crate::combat::Hurtbox;
 use crate::enemy::Enemy;
 use crate::player::Player;
+use crate::session::{InviteKey, SessionCommand, SessionState};
 use crate::states::{GameSet, GameState};
+use std::net::SocketAddr;
 
 #[derive(Resource, Default)]
 pub struct DebugFlags {
@@ -17,11 +19,23 @@ pub struct DebugFlags {
     pub god_mode: bool,
     pub slow_mo: bool,
     pub auto_start: bool,
+    /// `SHITSTORM_HOST=ip:port` / `SHITSTORM_JOIN=ip:port` host or join a session
+    /// on startup (the host also starts the match once the guest is in), so two
+    /// local processes can be launched for network captures and profiling.
+    pub auto_session: Option<AutoSession>,
     /// Scripted walk + fire sequence (`SHITSTORM_DEMO_INPUT`), used to
     /// capture gameplay screenshots without a real mouse or keyboard.
     pub demo_input: bool,
     pub screenshot: Option<(String, f32)>,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AutoSession {
+    Host(SocketAddr),
+    Join(SocketAddr),
+}
+
+const AUTO_SESSION_KEY: &str = "debug-session";
 
 pub struct DebugPlugin;
 
@@ -31,6 +45,7 @@ impl Plugin for DebugPlugin {
             .add_systems(Startup, read_env_flags)
             .add_systems(Update, toggle_window_mode)
             .add_systems(Update, auto_start.run_if(in_state(GameState::Menu)))
+            .add_systems(Update, auto_session)
             .add_systems(Update, auto_screenshot)
             .add_systems(
                 Update,
@@ -69,6 +84,16 @@ fn demo_enabled(flags: Res<DebugFlags>) -> bool {
 
 fn read_env_flags(mut flags: ResMut<DebugFlags>) {
     flags.auto_start = std::env::var("SHITSTORM_AUTOSTART").is_ok();
+    flags.auto_session = ["SHITSTORM_HOST", "SHITSTORM_JOIN"]
+        .into_iter()
+        .find_map(|name| {
+            let endpoint = std::env::var(name).ok()?.parse::<SocketAddr>().ok()?;
+            Some(if name == "SHITSTORM_HOST" {
+                AutoSession::Host(endpoint)
+            } else {
+                AutoSession::Join(endpoint)
+            })
+        });
     flags.demo_input = std::env::var("SHITSTORM_DEMO_INPUT").is_ok();
     if flags.demo_input {
         // keep the scripted run alive long enough to capture the shot
@@ -212,6 +237,47 @@ fn auto_start(
         flags.auto_start = false;
         info!("auto_start: entering Playing");
         next_state.set(GameState::Playing);
+    }
+}
+
+/// Drives `SHITSTORM_HOST` / `SHITSTORM_JOIN`: opens or joins the session from the
+/// menu, and lets the host start the match once the guest has connected.
+fn auto_session(
+    flags: Res<DebugFlags>,
+    state: Res<State<GameState>>,
+    session: Res<SessionState>,
+    time: Res<Time>,
+    mut commands: MessageWriter<SessionCommand>,
+    mut elapsed: Local<f32>,
+    mut sent: Local<bool>,
+    mut started: Local<bool>,
+) {
+    let Some(mode) = flags.auto_session else {
+        return;
+    };
+    *elapsed += time.delta_secs();
+    let invite_key = InviteKey(AUTO_SESSION_KEY.to_string());
+
+    if !*sent && *state.get() == GameState::Menu && *elapsed > 1.0 {
+        *sent = true;
+        commands.write(match mode {
+            AutoSession::Host(endpoint) => SessionCommand::Host {
+                server_name: "DEBUG".to_string(),
+                endpoint,
+                invite_key,
+            },
+            AutoSession::Join(endpoint) => SessionCommand::Join {
+                endpoint,
+                invite_key,
+            },
+        });
+    } else if matches!(mode, AutoSession::Host(_))
+        && !*started
+        && *state.get() == GameState::Lobby
+        && session.can_start()
+    {
+        *started = true;
+        commands.write(SessionCommand::StartMatch);
     }
 }
 

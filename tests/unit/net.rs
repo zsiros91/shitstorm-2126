@@ -10,7 +10,9 @@ use super::{
     CLIENT_INPUT_TIMEOUT_SECONDS, ClientInputWatchdog, NetPlugin, PredictedLocal, RenetClient,
     RenetServer, lobby_snapshot,
 };
-use crate::combat::{Dead, Health};
+use crate::combat::{
+    Bullet, Dead, Health, ProjectileKind, ProjectileLaunch, ProjectileVisual, Velocity,
+};
 use crate::fx::{FxEvent, FxInbox, FxOutbox};
 use crate::gameplay::{ActiveGameMode, MatchStats, ObjectiveStatus};
 use crate::player::{Aim, InputQueue, MoveIntent, Player, PlayerOwner, Stamina};
@@ -368,6 +370,7 @@ fn host_replicates_players_and_applies_client_input() {
             sprint: true,
             aim: 0.5,
             fire: true,
+            interact: None,
         });
         server_app.update();
         client_app.update();
@@ -654,6 +657,70 @@ fn fx_events_reach_the_client() {
     }
 
     assert!(received, "client did not receive the FX event");
+}
+
+#[test]
+fn projectiles_replicate_their_launch_once_and_not_their_movement() {
+    let (mut server_app, mut client_app) = connected_lobby_apps();
+    enter_playing(&mut server_app);
+
+    let launch_transform =
+        Transform::from_xyz(10.0, 20.0, 150.0).with_rotation(Quat::from_rotation_z(0.5));
+    let bullet = server_app
+        .world_mut()
+        .spawn((
+            launch_transform,
+            Velocity(Vec2::new(100.0, 0.0)),
+            Bullet {
+                damage: 1.0,
+                radius: 2.0,
+                knockback: 0.0,
+                friendly: true,
+            },
+            ProjectileVisual {
+                kind: ProjectileKind::Player,
+            },
+        ))
+        .id();
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut received = None;
+    while Instant::now() < deadline {
+        server_app.update();
+        client_app.update();
+
+        let mut launches = client_app
+            .world_mut()
+            .query::<(Entity, &ProjectileLaunch)>();
+        received = launches
+            .iter(client_app.world())
+            .next()
+            .map(|(entity, launch)| (entity, *launch));
+        if received.is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let (client_bullet, launch) = received.expect("client did not receive the projectile");
+    assert_eq!(
+        launch,
+        ProjectileLaunch::new(&launch_transform, Vec2::new(100.0, 0.0))
+    );
+
+    // The host keeps moving the bullet, but clients are not told about it.
+    for step in 1..=20 {
+        server_app
+            .world_mut()
+            .entity_mut(bullet)
+            .insert(Transform::from_xyz(10.0 + step as f32 * 30.0, 20.0, 150.0));
+        server_app.update();
+        client_app.update();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        client_app.world().get::<Transform>(client_bullet).is_none(),
+        "bullet movement must not be replicated"
+    );
 }
 
 #[test]

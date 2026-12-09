@@ -4,18 +4,20 @@ use bevy::prelude::*;
 
 use crate::assets::GameAssets;
 use crate::combat::{
-    BULLET_SPRITE_SIZE, Health, HitFlash, ProjectileKind, ProjectileVisual, tick_hit_flash,
+    BULLET_SPRITE_SIZE, Health, HitFlash, ProjectileKind, ProjectileLaunch, ProjectileVisual,
+    Velocity, tick_hit_flash,
 };
 use crate::enemy::{EnemyKind, EnemyVisual, enemy_atlas_index_for_visual};
 use crate::fx::{BlastAnimation, FxInbox, ScreenShake, apply_fx_event};
-use crate::healthbar::spawn_health_bar;
+use crate::healthbar::{spawn_health_bar, spawn_partner_health_bar};
 use crate::net::{ClientPrediction, Interpolated, PredictedLocal};
 use crate::player::{
-    MoveIntent, MoveVelocity, PLAYER_SIZE, Player, PlayerGun, PlayerOwner, PlayerVisual, WalkAnim,
+    MoveIntent, MoveVelocity, PLAYER_SIZE, Player, PlayerGun, PlayerHurt, PlayerOwner,
+    PlayerVisual, WalkAnim,
 };
 use crate::session::{SessionRole, SessionState};
 use crate::states::{GameState, gameplay_active};
-use crate::turret::{TURRET_HEAD_SIZE, TURRET_SIZE, TurretHead, TurretState};
+use crate::turret::{TURRET_HEAD_SIZE, TURRET_SIZE, TurretHead, TurretState, spawn_turret_bars};
 use crate::weapon::{WeaponKind, WeaponState};
 
 #[derive(Component)]
@@ -32,6 +34,7 @@ impl Plugin for ClientViewPlugin {
             (
                 attach_player_views,
                 attach_enemy_views,
+                launch_projectiles,
                 attach_projectile_views,
                 attach_turret_views,
                 sync_enemy_views,
@@ -39,6 +42,12 @@ impl Plugin for ClientViewPlugin {
                 client_damage_flash,
                 tick_hit_flash,
             )
+                .run_if(in_state(GameState::Playing))
+                .run_if(is_client),
+        )
+        .add_systems(
+            Update,
+            fly_projectiles
                 .run_if(in_state(GameState::Playing))
                 .run_if(is_client),
         )
@@ -61,9 +70,12 @@ fn attach_player_views(
     mut commands: Commands,
     assets: Res<GameAssets>,
     session: Res<SessionState>,
-    players: Query<(Entity, &WeaponState, &PlayerOwner), (With<Player>, Without<Sprite>)>,
+    players: Query<
+        (Entity, &WeaponState, &PlayerOwner, &Transform),
+        (With<Player>, Without<Sprite>),
+    >,
 ) {
-    for (entity, weapon, owner) in &players {
+    for (entity, weapon, owner, transform) in &players {
         let gun_image = gun_image(&assets, weapon.kind);
         if owner.0 == session.local_slot {
             commands.entity(entity).insert((
@@ -74,6 +86,7 @@ fn attach_player_views(
             ));
         } else {
             commands.entity(entity).insert(Interpolated);
+            spawn_partner_health_bar(&mut commands, entity, transform.translation.xy());
         }
         commands
             .entity(entity)
@@ -88,6 +101,7 @@ fn attach_player_views(
                     ..default()
                 },
                 PlayerVisual,
+                PlayerHurt::default(),
                 HitFlash::default(),
                 DespawnOnExit(GameState::Playing),
             ))
@@ -170,13 +184,35 @@ fn attach_enemy_views(
     }
 }
 
+/// Gives a replicated projectile its starting transform and velocity. Only the launch
+/// state travels over the network; the client flies the projectile itself.
+fn launch_projectiles(
+    mut commands: Commands,
+    launched: Query<(Entity, &ProjectileLaunch), Without<Velocity>>,
+) {
+    for (entity, launch) in &launched {
+        commands
+            .entity(entity)
+            .insert((launch.transform(), Velocity(launch.velocity)));
+    }
+}
+
+fn fly_projectiles(
+    time: Res<Time>,
+    mut projectiles: Query<(&mut Transform, &Velocity), With<ProjectileLaunch>>,
+) {
+    let dt = time.delta_secs();
+    for (mut transform, velocity) in &mut projectiles {
+        transform.translation += velocity.0.extend(0.0) * dt;
+    }
+}
+
 fn attach_projectile_views(
     mut commands: Commands,
     assets: Res<GameAssets>,
-    projectiles: Query<(Entity, &ProjectileVisual), Without<Sprite>>,
+    projectiles: Query<(Entity, &ProjectileVisual), (Without<Sprite>, With<Velocity>)>,
 ) {
     for (entity, visual) in &projectiles {
-        commands.entity(entity).insert(Interpolated);
         match visual.kind {
             ProjectileKind::Player | ProjectileKind::Turret => {
                 commands.entity(entity).insert((
@@ -214,14 +250,7 @@ fn attach_turret_views(
     turrets: Query<(Entity, &TurretState, &Transform), Without<Sprite>>,
 ) {
     for (entity, _, transform) in &turrets {
-        spawn_health_bar(
-            &mut commands,
-            entity,
-            transform.translation.xy(),
-            32.0,
-            30.0,
-            false,
-        );
+        spawn_turret_bars(&mut commands, entity, transform.translation.xy());
         commands
             .entity(entity)
             .insert((
@@ -309,3 +338,7 @@ fn client_damage_flash(
     }
     previous.retain(|entity, _| seen.contains(entity));
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/client_view.rs"]
+mod tests;

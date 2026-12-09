@@ -91,3 +91,72 @@ fn circle_inside_aabb_gets_pushed_out() {
     let pushed = Vec2::new(5.0, 0.0) + push.unwrap();
     assert!(pushed.x.abs() >= 20.0 + 10.0 - 0.01);
 }
+
+fn static_world(colliders: &[(Vec2, Collider)]) -> (App, Vec<Entity>) {
+    let mut app = App::new();
+    app.add_plugins(CollisionPlugin);
+    let entities = colliders
+        .iter()
+        .map(|&(position, collider)| {
+            app.world_mut()
+                .spawn((
+                    Transform::from_translation(position.extend(0.0)),
+                    StaticCollider(collider),
+                ))
+                .id()
+        })
+        .collect();
+    app.update();
+    (app, entities)
+}
+
+#[test]
+fn static_grid_blocks_lines_and_finds_nearby_colliders() {
+    let (app, _) = static_world(&[(Vec2::new(50.0, 0.0), Collider::aabb(Vec2::splat(10.0)))]);
+    let colliders = app.world().resource::<StaticColliders>();
+
+    assert!(colliders.line_blocked(Vec2::ZERO, Vec2::new(100.0, 0.0)));
+    assert!(!colliders.line_blocked(Vec2::ZERO, Vec2::new(100.0, 40.0)));
+
+    let mut nearby = Vec::new();
+    colliders.collect_near(Vec2::new(45.0, 0.0), 10.0, &mut nearby);
+    assert_eq!(nearby.len(), 1);
+    colliders.collect_near(Vec2::new(900.0, 900.0), 10.0, &mut nearby);
+    assert!(nearby.is_empty());
+}
+
+#[test]
+fn a_collider_can_ignore_itself_when_checking_line_of_sight() {
+    let (app, entities) = static_world(&[(Vec2::new(20.0, 0.0), Collider::circle(8.0))]);
+    let colliders = app.world().resource::<StaticColliders>();
+
+    assert!(colliders.line_blocked(Vec2::new(20.0, 0.0), Vec2::new(60.0, 0.0)));
+    assert!(!colliders.line_blocked_ignoring(
+        Vec2::new(20.0, 0.0),
+        Vec2::new(60.0, 0.0),
+        Some(entities[0])
+    ));
+}
+
+#[test]
+fn static_grid_follows_colliders_being_added_and_removed() {
+    let (mut app, entities) = static_world(&[(Vec2::new(50.0, 0.0), Collider::circle(10.0))]);
+    let mut nearby = Vec::new();
+
+    app.world_mut().despawn(entities[0]);
+    app.update();
+    app.world()
+        .resource::<StaticColliders>()
+        .collect_near(Vec2::new(50.0, 0.0), 10.0, &mut nearby);
+    assert!(nearby.is_empty());
+
+    app.world_mut().spawn((
+        Transform::from_xyz(50.0, 0.0, 0.0),
+        StaticCollider(Collider::circle(10.0)),
+    ));
+    app.update();
+    app.world()
+        .resource::<StaticColliders>()
+        .collect_near(Vec2::new(50.0, 0.0), 10.0, &mut nearby);
+    assert_eq!(nearby.len(), 1);
+}

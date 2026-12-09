@@ -3,14 +3,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::arena::{Arena, NavigationObstacle, Z_BRIGHT, y_sort};
 use crate::assets::GameAssets;
-use crate::collision::{Collider, StaticCollider, circle_aabb_pushout, line_blocked};
+use crate::collision::{Collider, StaticCollider, StaticColliders, circle_aabb_pushout};
 use crate::combat::{
     BULLET_SPRITE_SIZE, Bullet, Dead, Health, HitFlash, Lifetime, ProjectileKind, ProjectileVisual,
     Velocity,
 };
 use crate::enemy::Enemy;
 use crate::fx::{FadeOut, FxEvent, FxOutbox, spawn_casing};
-use crate::healthbar::spawn_health_bar;
+use crate::healthbar::{BarFlash, spawn_health_bar};
 use crate::player::{Aim, PlayerOwner};
 use crate::session::{PlayerAction, SlotAction, authority_active};
 use crate::states::{GameSet, GameState};
@@ -24,6 +24,9 @@ const TURRET_MAX_COUNT: usize = 4;
 const TURRET_PLACEMENT_COOLDOWN: f32 = 0.25;
 const TURRET_MAX_AMMO: u32 = 240;
 const TURRET_HEALTH: f32 = 180.0;
+const TURRET_BATTERY_MAX: f32 = 100.0;
+/// Charge one shot consumes. An empty battery stops the turret entirely.
+const TURRET_BATTERY_PER_SHOT: f32 = 0.5;
 const TURRET_RANGE: f32 = 420.0;
 const TURRET_HEAD_TURN_SPEED: f32 = 1.5;
 const TURRET_AIM_TOLERANCE: f32 = 0.08;
@@ -32,10 +35,17 @@ const TURRET_DAMAGE: f32 = 18.0;
 const TURRET_BULLET_SPEED: f32 = 820.0;
 const TURRET_MUZZLE_OFFSET: f32 = 23.0;
 
+const BAR_WIDTH: f32 = 32.0;
+const HEALTH_BAR_OFFSET_Y: f32 = 38.0;
+const AMMO_BAR_OFFSET_Y: f32 = 31.0;
+const BATTERY_BAR_OFFSET_Y: f32 = 24.0;
+
 #[derive(Component)]
+#[require(Battery)]
 pub(crate) struct Turret {
     ammo: u32,
     max_ammo: u32,
+    reload_progress: f32,
     cooldown: f32,
     range: f32,
     turn_speed: f32,
@@ -43,6 +53,40 @@ pub(crate) struct Turret {
     damage: f32,
     bullet_speed: f32,
     muzzle_offset: f32,
+}
+
+/// Power cell that keeps a turret running. Replicated so clients can draw its bar.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Battery {
+    pub charge: f32,
+    pub max: f32,
+}
+
+impl Default for Battery {
+    fn default() -> Self {
+        Self {
+            charge: TURRET_BATTERY_MAX,
+            max: TURRET_BATTERY_MAX,
+        }
+    }
+}
+
+impl Battery {
+    pub fn fraction(&self) -> f32 {
+        if self.max <= 0.0 {
+            0.0
+        } else {
+            (self.charge / self.max).clamp(0.0, 1.0)
+        }
+    }
+
+    pub fn is_full(&self) -> bool {
+        self.charge >= self.max
+    }
+
+    pub fn recharge(&mut self, amount: f32) {
+        self.charge = (self.charge + amount).min(self.max);
+    }
 }
 
 #[derive(Component, Clone, Copy, Debug, Serialize, Deserialize)]
@@ -68,10 +112,11 @@ struct TurretPlacement {
 }
 
 impl Turret {
-    fn basic() -> Self {
+    pub(crate) fn basic() -> Self {
         Self {
             ammo: TURRET_MAX_AMMO,
             max_ammo: TURRET_MAX_AMMO,
+            reload_progress: 0.0,
             cooldown: 0.0,
             range: TURRET_RANGE,
             turn_speed: TURRET_HEAD_TURN_SPEED,
@@ -81,16 +126,74 @@ impl Turret {
             muzzle_offset: TURRET_MUZZLE_OFFSET,
         }
     }
+
+    pub(crate) fn needs_ammo(&self) -> bool {
+        self.ammo < self.max_ammo
+    }
+
+    /// Share of the magazine that is empty, 0 to 1.
+    pub(crate) fn missing_ammo_fraction(&self) -> f32 {
+        1.0 - self.ammo as f32 / self.max_ammo.max(1) as f32
+    }
+
+    /// Adds `fraction` of the maximum ammo.
+    pub(crate) fn reload_fraction(&mut self, fraction: f32) {
+        self.reload(self.max_ammo as f32 * fraction);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_ammo(mut self, ammo: u32) -> Self {
+        self.ammo = ammo;
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn ammo(&self) -> u32 {
+        self.ammo
+    }
+
+    /// Adds a fractional amount of ammo, carrying the remainder between frames.
+    pub(crate) fn reload(&mut self, amount: f32) {
+        self.reload_progress += amount;
+        let whole = self.reload_progress.floor();
+        self.reload_progress -= whole;
+        self.ammo = self.ammo.saturating_add(whole as u32).min(self.max_ammo);
+        if !self.needs_ammo() {
+            self.reload_progress = 0.0;
+        }
+    }
 }
 
 #[derive(Component)]
 pub(crate) struct TurretHead;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TurretBarKind {
+    Ammo,
+    Battery,
+}
+
+impl TurretBarKind {
+    fn offset_y(self) -> f32 {
+        match self {
+            Self::Ammo => AMMO_BAR_OFFSET_Y,
+            Self::Battery => BATTERY_BAR_OFFSET_Y,
+        }
+    }
+
+    fn color(self, fraction: f32) -> Color {
+        match self {
+            Self::Ammo if fraction > 0.25 => Color::srgb(0.94, 0.68, 0.18),
+            Self::Ammo => Color::srgb(0.88, 0.2, 0.14),
+            Self::Battery => Color::srgb(0.42, 0.92, 0.26),
+        }
+    }
+}
+
 #[derive(Component)]
-struct TurretAmmoBar {
+struct TurretBar {
     owner: Entity,
-    width: f32,
-    offset_y: f32,
+    kind: TurretBarKind,
     fill: bool,
 }
 
@@ -115,9 +218,9 @@ impl Plugin for TurretPlugin {
             )
             .add_systems(
                 Update,
-                update_turret_ammo_bars
+                update_turret_bars
                     .in_set(GameSet::Ui)
-                    .run_if(authority_active),
+                    .run_if(in_state(GameState::Playing)),
             );
     }
 }
@@ -223,38 +326,50 @@ fn spawn_turret(commands: &mut Commands, assets: &GameAssets, position: Vec2) ->
         ));
     });
 
-    spawn_health_bar(commands, entity, position, 32.0, 30.0, false);
-    spawn_turret_ammo_bar(commands, entity, position);
+    spawn_turret_bars(commands, entity, position);
     entity
 }
 
-fn spawn_turret_ammo_bar(commands: &mut Commands, owner: Entity, position: Vec2) {
-    const WIDTH: f32 = 32.0;
-    const OFFSET_Y: f32 = 22.0;
+/// Spawns the Health, Ammo and Battery bars stacked above a turret. Shared by the
+/// host and by clients that attach views to replicated turrets.
+pub(crate) fn spawn_turret_bars(commands: &mut Commands, owner: Entity, position: Vec2) {
+    spawn_health_bar(
+        commands,
+        owner,
+        position,
+        BAR_WIDTH,
+        HEALTH_BAR_OFFSET_Y,
+        false,
+    );
+    spawn_turret_bar(commands, owner, position, TurretBarKind::Ammo);
+    spawn_turret_bar(commands, owner, position, TurretBarKind::Battery);
+}
+
+fn spawn_turret_bar(commands: &mut Commands, owner: Entity, position: Vec2, kind: TurretBarKind) {
+    let offset_y = kind.offset_y();
 
     commands.spawn((
         Sprite::from_color(
             Color::srgba(0.03, 0.04, 0.05, 0.85),
-            Vec2::new(WIDTH + 4.0, 6.0),
+            Vec2::new(BAR_WIDTH + 4.0, 6.0),
         ),
-        Transform::from_xyz(position.x, position.y + OFFSET_Y, Z_BRIGHT + 3.0),
-        TurretAmmoBar {
+        Transform::from_xyz(position.x, position.y + offset_y, Z_BRIGHT + 3.0),
+        TurretBar {
             owner,
-            width: WIDTH,
-            offset_y: OFFSET_Y,
+            kind,
             fill: false,
         },
         DespawnOnExit(GameState::Playing),
     ));
     commands.spawn((
-        Sprite::from_color(Color::srgb(0.94, 0.68, 0.18), Vec2::new(WIDTH, 3.0)),
-        Transform::from_xyz(position.x, position.y + OFFSET_Y, Z_BRIGHT + 4.0),
-        TurretAmmoBar {
+        Sprite::from_color(kind.color(1.0), Vec2::new(BAR_WIDTH, 3.0)),
+        Transform::from_xyz(position.x, position.y + offset_y, Z_BRIGHT + 4.0),
+        TurretBar {
             owner,
-            width: WIDTH,
-            offset_y: OFFSET_Y,
+            kind,
             fill: true,
         },
+        BarFlash::default(),
         DespawnOnExit(GameState::Playing),
     ));
 }
@@ -266,11 +381,10 @@ fn update_turrets(
     mut fx: ResMut<FxOutbox>,
     enemies: Query<(Entity, &Transform), With<Enemy>>,
     mut turrets: Query<
-        (&Transform, &mut Turret, &mut TurretState),
+        (&Transform, &mut Turret, &mut TurretState, &mut Battery),
         (Without<TurretHead>, Without<Enemy>),
     >,
-    statics: Query<(&Transform, &StaticCollider), (Without<Turret>, Without<TurretHead>)>,
-    turret_blockers: Query<(Entity, &Transform, &Collider), (With<Turret>, Without<TurretHead>)>,
+    colliders: Res<StaticColliders>,
     mut heads: Query<
         (&ChildOf, &mut Transform),
         (With<TurretHead>, Without<Turret>, Without<Enemy>),
@@ -279,10 +393,22 @@ fn update_turrets(
     let dt = time.delta_secs();
     // Process each head with its parent turret directly, avoiding a head scan per turret.
     for (parent, mut head_transform) in &mut heads {
-        let Ok((turret_transform, mut turret, mut state)) = turrets.get_mut(parent.parent()) else {
+        let Ok((turret_transform, mut turret, mut state, mut battery)) =
+            turrets.get_mut(parent.parent())
+        else {
             continue;
         };
         turret.cooldown = (turret.cooldown - dt).max(0.0);
+        // Maintenance changes the authoritative values; mirror them for replication.
+        if state.ammo != turret.ammo {
+            state.ammo = turret.ammo;
+        }
+        if state.max_ammo != turret.max_ammo {
+            state.max_ammo = turret.max_ammo;
+        }
+        if battery.charge < TURRET_BATTERY_PER_SHOT {
+            continue;
+        }
         let origin = turret_transform.translation.xy();
         let turret_entity = parent.parent();
         let target = closest_target(
@@ -291,23 +417,7 @@ fn update_turrets(
                 .iter()
                 .map(|(entity, transform)| (entity, transform.translation.xy())),
             turret.range,
-            |target| {
-                !line_blocked(
-                    origin,
-                    target,
-                    statics
-                        .iter()
-                        .map(|(transform, collider)| (transform.translation.xy(), collider.0))
-                        .chain(
-                            turret_blockers
-                                .iter()
-                                .filter(|(entity, _, _)| *entity != turret_entity)
-                                .map(|(_, transform, collider)| {
-                                    (transform.translation.xy(), *collider)
-                                }),
-                        ),
-                )
-            },
+            |target| !colliders.line_blocked_ignoring(origin, target, Some(turret_entity)),
         );
         let Some((_, target_position)) = target else {
             continue;
@@ -319,8 +429,6 @@ fn update_turrets(
         let angle = rotate_angle_towards(current_angle, target_angle, turret.turn_speed * dt);
         head_transform.rotation = Quat::from_rotation_z(angle);
         state.head_angle = angle;
-        state.ammo = turret.ammo;
-        state.max_ammo = turret.max_ammo;
 
         if turret.cooldown > 0.0
             || turret.ammo == 0
@@ -331,6 +439,7 @@ fn update_turrets(
 
         turret.ammo -= 1;
         state.ammo = turret.ammo;
+        battery.charge -= TURRET_BATTERY_PER_SHOT;
         turret.cooldown = turret.fire_interval;
         fire_turret(&mut commands, &assets, &mut fx, origin, angle, &turret);
     }
@@ -435,32 +544,32 @@ fn fire_turret(
     ));
 }
 
-fn update_turret_ammo_bars(
+fn update_turret_bars(
     mut commands: Commands,
-    owners: Query<(&Transform, &Turret), Without<TurretAmmoBar>>,
-    mut bars: Query<(Entity, &TurretAmmoBar, &mut Transform, &mut Sprite)>,
+    owners: Query<(&Transform, &TurretState, &Battery), Without<TurretBar>>,
+    mut bars: Query<(Entity, &TurretBar, &mut Transform, &mut Sprite)>,
 ) {
     for (entity, bar, mut transform, mut sprite) in &mut bars {
-        let Ok((owner_transform, turret)) = owners.get(bar.owner) else {
-            commands.entity(entity).despawn();
+        let Ok((owner_transform, state, battery)) = owners.get(bar.owner) else {
+            // Replicated components can arrive after the entity; only a gone owner ends the bar.
+            if commands.get_entity(bar.owner).is_err() {
+                commands.entity(entity).despawn();
+            }
             continue;
         };
 
         let position = owner_transform.translation.xy();
-        let fraction = turret.ammo as f32 / turret.max_ammo as f32;
+        let fraction = match bar.kind {
+            TurretBarKind::Ammo => state.ammo as f32 / state.max_ammo.max(1) as f32,
+            TurretBarKind::Battery => battery.fraction(),
+        };
         transform.translation.x = position.x;
-        transform.translation.y = position.y + bar.offset_y;
+        transform.translation.y = position.y + bar.kind.offset_y();
         if bar.fill {
-            let width = bar.width * fraction.max(0.001);
+            let width = BAR_WIDTH * fraction.max(0.001);
             sprite.custom_size = Some(Vec2::new(width, 3.0));
-            transform.translation.x = position.x - bar.width * 0.5 + width * 0.5;
-            sprite.color = if fraction > 0.25 {
-                Color::srgb(0.94, 0.68, 0.18)
-            } else {
-                Color::srgb(0.88, 0.2, 0.14)
-            };
-        } else {
-            sprite.custom_size = Some(Vec2::new(bar.width + 4.0, 6.0));
+            transform.translation.x = position.x - BAR_WIDTH * 0.5 + width * 0.5;
+            sprite.color = bar.kind.color(fraction);
         }
     }
 }

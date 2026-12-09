@@ -1,3 +1,4 @@
+use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 
 use crate::assets::GameAssets;
@@ -49,8 +50,29 @@ pub struct ArenaPlugin;
 
 impl Plugin for ArenaPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Arena>()
-            .add_systems(OnEnter(GameState::Playing), spawn_arena);
+        app.init_resource::<Arena>().add_systems(
+            OnEnter(GameState::Playing),
+            (spawn_arena, group_ground_sprites_by_texture).chain(),
+        );
+    }
+}
+
+/// Spacing between textures when ground sprites are layered; far below anything visible.
+const BATCH_LAYER_STEP: f32 = 0.0001;
+
+/// Sprites are drawn in z order, and one draw call covers a run of sprites that share a
+/// texture. Ground tiles and decals all sit on one z with textures in random order, which
+/// breaks that run on nearly every sprite (thousands of draw calls). Nudging each texture
+/// onto its own tiny z layer keeps same-texture sprites together without changing how
+/// anything looks.
+fn group_ground_sprites_by_texture(
+    mut sprites: Query<(&Sprite, &mut Transform), Or<(With<Tile>, With<GroundDecal>)>>,
+) {
+    let mut layers = HashMap::new();
+    for (sprite, mut transform) in &mut sprites {
+        let next_layer = layers.len();
+        let layer = *layers.entry(sprite.image.id()).or_insert(next_layer);
+        transform.translation.z += layer as f32 * BATCH_LAYER_STEP;
     }
 }
 

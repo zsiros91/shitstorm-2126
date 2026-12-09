@@ -7,6 +7,7 @@ use bevy::prelude::*;
 fn health_bar_plugin_initializes_without_query_conflicts() {
     let mut app = App::new();
     app.add_plugins(HealthBarPlugin)
+        .init_resource::<Time>()
         .init_resource::<crate::session::SessionState>();
     app.world_mut()
         .spawn((Transform::default(), Player, Health::new(100.0)));
@@ -72,4 +73,28 @@ fn friendly_health_bars_remain_visible() {
         &Health::new(100.0),
         Some(500.0)
     ));
+}
+
+#[test]
+fn a_bar_flashes_when_it_grows_and_not_when_it_shrinks() {
+    let original = Color::srgb(0.25, 0.9, 0.4);
+    let mut app = App::new();
+    app.add_plugins(MinimalPlugins)
+        .add_systems(Update, super::flash_growing_bars);
+    let bar = app
+        .world_mut()
+        .spawn((
+            Sprite::from_color(original, Vec2::new(10.0, 3.0)),
+            super::BarFlash::default(),
+        ))
+        .id();
+    app.update();
+
+    app.world_mut().get_mut::<Sprite>(bar).unwrap().custom_size = Some(Vec2::new(8.0, 3.0));
+    app.update();
+    assert_eq!(app.world().get::<Sprite>(bar).unwrap().color, original);
+
+    app.world_mut().get_mut::<Sprite>(bar).unwrap().custom_size = Some(Vec2::new(20.0, 3.0));
+    app.update();
+    assert_ne!(app.world().get::<Sprite>(bar).unwrap().color, original);
 }

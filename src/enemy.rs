@@ -1,6 +1,6 @@
 use crate::arena::{ACTOR_SORT_OFFSET, Arena, Z_BRIGHT, y_sort};
 use crate::assets::GameAssets;
-use crate::collision::{Collider, StaticCollider, line_blocked, move_circle_with_collisions};
+use crate::collision::{Collider, StaticColliders, move_circle_with_collisions};
 use crate::combat::{
     BlastProjectile, Bullet, Damage, Dead, Health, HitFlash, Hurtbox, Lifetime, ProjectileKind,
     ProjectileVisual, Velocity,
@@ -9,6 +9,7 @@ use crate::fx::{BlastAnimation, FxEvent, FxOutbox, ScreenShake, spawn_burst};
 use crate::healthbar::spawn_health_bar;
 use crate::player::{Player, WalkAnim};
 use crate::session::authority_active;
+use crate::spatial::SpatialGrid;
 use crate::states::{GameSet, GameState};
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -146,9 +147,11 @@ impl Enemy {
     }
 }
 
+/// Enemies bucketed by position at the start of each AI pass, so separation only
+/// looks at neighbours instead of every other enemy.
 #[derive(Resource, Default)]
 pub struct EnemySnapshot {
-    pub list: Vec<(Entity, Vec2, f32)>,
+    grid: SpatialGrid,
 }
 
 pub struct EnemyPlugin;
@@ -272,6 +275,7 @@ pub fn spawn_enemy(
             EnemyVisual::idle(kind),
             EnemyAnimation::default(),
             EnemyPath::with_initial_jitter(),
+            EnemySight::with_initial_jitter(),
             DespawnOnExit(GameState::Playing),
         ))
         .with_children(|parent| {
@@ -302,6 +306,37 @@ struct EnemyPath {
 const PATH_REPATH_DISTANCE: f32 = 48.0;
 const PATH_RETRY_INTERVAL: f32 = 0.4;
 const WAYPOINT_REACHED_DISTANCE: f32 = 6.0;
+/// Extra slack on top of an enemy's radius and step when looking up nearby walls.
+const COLLISION_QUERY_MARGIN: f32 = 8.0;
+const SEPARATION_MARGIN: f32 = 3.0;
+const SIGHT_REFRESH_SECONDS: f32 = 0.15;
+
+/// Cached line of sight to the target. Walls never move, so refreshing a few times a
+/// second (staggered per enemy) is indistinguishable from checking every frame.
+#[derive(Component)]
+struct EnemySight {
+    visible: bool,
+    timer: f32,
+}
+
+impl EnemySight {
+    fn with_initial_jitter() -> Self {
+        Self {
+            visible: false,
+            timer: fastrand::f32() * SIGHT_REFRESH_SECONDS,
+        }
+    }
+
+    /// Returns whether the target is visible, running `check` only when the cache is stale.
+    fn refresh(&mut self, dt: f32, check: impl FnOnce() -> bool) -> bool {
+        self.timer -= dt;
+        if self.timer <= 0.0 {
+            self.timer = SIGHT_REFRESH_SECONDS;
+            self.visible = check();
+        }
+        self.visible
+    }
+}
 
 impl EnemyPath {
     fn with_initial_jitter() -> Self {
@@ -377,12 +412,12 @@ fn snapshot_enemies(
     mut snapshot: ResMut<EnemySnapshot>,
     enemies: Query<(Entity, &Transform, &Collider), With<Enemy>>,
 ) {
-    snapshot.list.clear();
-    snapshot
-        .list
-        .extend(enemies.iter().map(|(entity, transform, collider)| {
-            (entity, transform.translation.xy(), collider.radius())
-        }));
+    snapshot.grid.clear();
+    for (entity, transform, collider) in &enemies {
+        snapshot
+            .grid
+            .insert(Some(entity), transform.translation.xy(), *collider);
+    }
 }
 
 fn effective_attack_distance(
@@ -414,11 +449,12 @@ fn enemy_ai(
             &mut EnemyAnimation,
             &Collider,
             &mut EnemyPath,
+            &mut EnemySight,
         ),
         With<Enemy>,
     >,
-    statics: Query<(&Transform, &StaticCollider), Without<Enemy>>,
-    mut static_colliders: Local<Vec<(Vec2, Collider)>>,
+    colliders: Res<StaticColliders>,
+    mut nearby: Local<Vec<(Vec2, Collider)>>,
     mut damage: MessageWriter<Damage>,
     mut commands: Commands,
     assets: Res<GameAssets>,
@@ -434,16 +470,18 @@ fn enemy_ai(
             .then(|| navmeshes.get(managed))
             .flatten()
     });
-    let list = &snapshot.list;
-    static_colliders.clear();
-    static_colliders.extend(
-        statics
-            .iter()
-            .map(|(static_transform, collider)| (static_transform.translation.xy(), collider.0)),
-    );
+    let neighbours = &snapshot.grid;
 
-    for (entity, mut transform, mut enemy, mut walk, mut animation, collider, mut path) in
-        &mut enemies
+    for (
+        entity,
+        mut transform,
+        mut enemy,
+        mut walk,
+        mut animation,
+        collider,
+        mut path,
+        mut sight,
+    ) in &mut enemies
     {
         let position = transform.translation.xy();
         let radius = collider.radius();
@@ -468,7 +506,7 @@ fn enemy_ai(
         let direction = to_player.normalize_or_zero();
         let attack_distance =
             effective_attack_distance(enemy.attack_range, radius, &player_hurtbox, direction);
-        let can_see = !line_blocked(position, player_position, static_colliders.iter().copied());
+        let can_see = sight.refresh(dt, || !colliders.line_blocked(position, player_position));
 
         let path_direction = if center_distance > attack_distance * 0.9 {
             refresh_enemy_path(&mut path, navmesh, position, player_position, dt);
@@ -487,40 +525,30 @@ fn enemy_ai(
         };
 
         // separation from other enemies
-        for &(other_entity, other_position, other_radius) in list {
-            if other_entity == entity {
-                continue;
+        neighbours.for_circle_candidates(position, radius + SEPARATION_MARGIN, |other| {
+            if other.entity == Some(entity) {
+                return;
             }
-            let delta = position - other_position;
-            let min_distance = radius + other_radius + 3.0;
+            let delta = position - other.position;
+            let min_distance = radius + other.collider.radius() + SEPARATION_MARGIN;
             let distance_sq = delta.length_squared();
             if distance_sq < min_distance * min_distance && distance_sq > 0.0001 {
                 let distance = distance_sq.sqrt();
                 desired += delta / distance * (enemy.speed * 0.9 * (1.0 - distance / min_distance));
             }
-        }
+        });
 
         // Keep the old steering fallback while the navmesh is building or if a path is unavailable.
         let mut steered = desired;
         if path_direction.is_none()
             && desired.length_squared() > 1.0
-            && line_blocked(
-                position,
-                position + desired * 0.2,
-                static_colliders.iter().copied(),
-            )
+            && colliders.line_blocked(position, position + desired * 0.2)
         {
             let angle = desired.y.atan2(desired.x);
             let alt = [0.9, -0.9, 1.7, -1.7]
                 .iter()
                 .map(|&turn| Vec2::from_angle(angle + turn) * desired.length())
-                .find(|candidate| {
-                    !line_blocked(
-                        position,
-                        position + *candidate * 0.2,
-                        static_colliders.iter().copied(),
-                    )
-                });
+                .find(|candidate| !colliders.line_blocked(position, position + *candidate * 0.2));
             if let Some(candidate) = alt {
                 steered = candidate;
             } else {
@@ -529,22 +557,29 @@ fn enemy_ai(
         }
 
         let movement = steered + enemy.knockback_velocity;
+        let displacement = movement * dt;
+        colliders.collect_near(
+            position,
+            radius + displacement.length() + COLLISION_QUERY_MARGIN,
+            &mut nearby,
+        );
         let mut next_position =
-            move_circle_with_collisions(position, movement * dt, radius, &static_colliders);
+            move_circle_with_collisions(position, displacement, radius, &nearby);
         enemy.knockback_velocity *= (-ENEMY_KNOCKBACK_DECAY * dt).exp();
 
-        for &(other_entity, other_position, other_radius) in list {
-            if other_entity == entity {
-                continue;
+        let resolve_from = next_position;
+        neighbours.for_circle_candidates(resolve_from, radius, |other| {
+            if other.entity == Some(entity) {
+                return;
             }
-            let delta = next_position - other_position;
-            let min_distance = radius + other_radius;
+            let delta = next_position - other.position;
+            let min_distance = radius + other.collider.radius();
             let distance_sq = delta.length_squared();
             if distance_sq < min_distance * min_distance && distance_sq > 0.0001 {
                 let distance = distance_sq.sqrt();
                 next_position += delta / distance * (min_distance - distance);
             }
-        }
+        });
 
         // never stand inside the survivor: shove out to touching distance,
         // which still leaves melee well within its reach

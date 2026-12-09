@@ -55,6 +55,7 @@ fn reconciliation_restores_acked_state_and_replays_only_newer_inputs() {
 
     let mut app = App::new();
     app.insert_resource(joined_session())
+        .init_resource::<crate::collision::StaticColliders>()
         .add_systems(Update, client_predict_player);
     app.init_resource::<Time>();
     let player = app

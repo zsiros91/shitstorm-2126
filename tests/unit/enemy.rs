@@ -1,10 +1,33 @@
 use super::{
-    Enemy, EnemyAnimationState, EnemyKind, EnemyPath, NavMesh, effective_attack_distance,
-    floating_monster_atlas_index, monster_atlas_index, path_direction,
+    Enemy, EnemyAnimationState, EnemyKind, EnemyPath, EnemySight, NavMesh,
+    effective_attack_distance, floating_monster_atlas_index, monster_atlas_index, path_direction,
 };
 use crate::collision::Collider;
 use crate::combat::Hurtbox;
 use bevy::prelude::{Vec2, default};
+
+#[test]
+fn sight_is_only_rechecked_when_the_cached_answer_is_stale() {
+    let mut sight = EnemySight {
+        visible: false,
+        timer: 0.0,
+    };
+    let checks = std::cell::Cell::new(0);
+    let look = |sight: &mut EnemySight, dt: f32| {
+        sight.refresh(dt, || {
+            checks.set(checks.get() + 1);
+            true
+        })
+    };
+
+    assert!(look(&mut sight, 0.016), "the first look is always checked");
+    assert!(look(&mut sight, 0.016));
+    assert!(look(&mut sight, 0.016));
+    assert_eq!(checks.get(), 1, "fresh answers are reused");
+
+    assert!(look(&mut sight, 0.2));
+    assert_eq!(checks.get(), 2);
+}
 
 #[test]
 fn enemy_knockback_accumulates_and_is_capped() {

@@ -1,6 +1,6 @@
 use super::{
-    Collider, closest_target, rotate_angle_towards, shortest_angle_difference,
-    turret_position_next_to_player, turret_position_valid, update_turret_ammo_bars, update_turrets,
+    Battery, Collider, Turret, closest_target, rotate_angle_towards, shortest_angle_difference,
+    turret_position_next_to_player, turret_position_valid, update_turret_bars, update_turrets,
 };
 use bevy::prelude::{App, IntoScheduleConfigs, Update, Vec2, World};
 
@@ -88,11 +88,36 @@ fn turret_system_queries_initialize_without_conflicts() {
         Update,
         (
             update_turrets.run_if(|| false),
-            update_turret_ammo_bars.run_if(|| false),
+            update_turret_bars.run_if(|| false),
         ),
     );
 
     app.update();
+}
+
+#[test]
+fn turret_reload_carries_fractional_progress_and_caps_at_max() {
+    let mut turret = Turret::basic();
+    turret.ammo = 10;
+
+    turret.reload(0.6);
+    assert_eq!(turret.ammo, 10);
+    turret.reload(0.6);
+    assert_eq!(turret.ammo, 11);
+
+    turret.reload(10_000.0);
+    assert_eq!(turret.ammo, turret.max_ammo);
+    assert!(!turret.needs_ammo());
+}
+
+#[test]
+fn battery_recharge_is_capped_and_reports_its_fraction() {
+    let mut battery = Battery::default();
+    battery.charge = 25.0;
+    assert_eq!(battery.fraction(), 0.25);
+
+    battery.recharge(1_000.0);
+    assert!(battery.is_full());
 }
 
 #[test]

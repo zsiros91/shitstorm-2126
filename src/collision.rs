@@ -1,5 +1,7 @@
 use bevy::prelude::*;
 
+use crate::spatial::SpatialGrid;
+
 #[derive(Component, Clone, Copy, Debug)]
 pub enum Collider {
     Circle { radius: f32 },
@@ -25,6 +27,83 @@ impl Collider {
 
 #[derive(Component, Clone, Copy, Debug)]
 pub struct StaticCollider(pub Collider);
+
+/// Every [`StaticCollider`] in a spatial grid, built once and only rebuilt when one is
+/// added or removed (walls at level start, turrets when placed or destroyed). Systems
+/// query this instead of scanning all static colliders themselves each frame.
+#[derive(Resource, Default)]
+pub(crate) struct StaticColliders {
+    grid: SpatialGrid,
+}
+
+impl StaticColliders {
+    pub(crate) fn grid(&self) -> &SpatialGrid {
+        &self.grid
+    }
+
+    /// Replaces `out` with the colliders that may touch a circle at `center`.
+    pub(crate) fn collect_near(&self, center: Vec2, radius: f32, out: &mut Vec<(Vec2, Collider)>) {
+        out.clear();
+        self.grid.for_circle_candidates(center, radius, |entry| {
+            out.push((entry.position, entry.collider));
+        });
+    }
+
+    pub(crate) fn line_blocked(&self, from: Vec2, to: Vec2) -> bool {
+        self.line_blocked_ignoring(from, to, None)
+    }
+
+    /// Whether anything but `ignore` blocks the line, e.g. a turret ignoring itself.
+    pub(crate) fn line_blocked_ignoring(
+        &self,
+        from: Vec2,
+        to: Vec2,
+        ignore: Option<Entity>,
+    ) -> bool {
+        self.grid.any_segment_candidate(from, to, 0.0, |entry| {
+            if ignore.is_some() && entry.entity == ignore {
+                return false;
+            }
+            match entry.collider {
+                Collider::Circle { radius } => {
+                    segment_circle_toi(from, to, entry.position, radius).is_some()
+                }
+                Collider::Aabb { half } => {
+                    segment_aabb_toi(from, to, entry.position, half).is_some()
+                }
+            }
+        })
+    }
+}
+
+pub struct CollisionPlugin;
+
+impl Plugin for CollisionPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<StaticColliders>().add_systems(
+            Update,
+            rebuild_static_colliders.before(crate::states::GameSet::Input),
+        );
+    }
+}
+
+fn rebuild_static_colliders(
+    mut colliders: ResMut<StaticColliders>,
+    added: Query<(), Added<StaticCollider>>,
+    mut removed: RemovedComponents<StaticCollider>,
+    statics: Query<(Entity, &Transform, &StaticCollider)>,
+) {
+    let any_removed = removed.read().count() > 0;
+    if added.is_empty() && !any_removed {
+        return;
+    }
+    colliders.grid.clear();
+    for (entity, transform, collider) in &statics {
+        colliders
+            .grid
+            .insert(Some(entity), transform.translation.xy(), collider.0);
+    }
+}
 
 pub fn segment_circle_toi(a: Vec2, b: Vec2, center: Vec2, radius: f32) -> Option<f32> {
     let offset = a - center;
@@ -81,17 +160,6 @@ pub fn circle_aabb_pushout(pos: Vec2, radius: f32, center: Vec2, half: Vec2) -> 
     } else {
         Some(Vec2::new(0.0, top + radius))
     }
-}
-
-pub(crate) fn line_blocked(
-    from: Vec2,
-    to: Vec2,
-    mut obstacles: impl Iterator<Item = (Vec2, Collider)>,
-) -> bool {
-    obstacles.any(|(position, collider)| match collider {
-        Collider::Circle { radius } => segment_circle_toi(from, to, position, radius).is_some(),
-        Collider::Aabb { half } => segment_aabb_toi(from, to, position, half).is_some(),
-    })
 }
 
 pub fn segment_aabb_toi(a: Vec2, b: Vec2, center: Vec2, half: Vec2) -> Option<f32> {

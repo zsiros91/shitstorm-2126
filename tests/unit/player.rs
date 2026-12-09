@@ -2,6 +2,7 @@ use bevy::prelude::*;
 use bevy::state::app::StatesPlugin;
 
 use super::{WalkAnim, is_host, player_atlas_index, spawn_rejoined_client};
+use crate::combat::Health;
 use crate::session::{InviteKey, PlayerSlot, SessionState};
 use crate::states::GameState;
 
@@ -26,17 +27,87 @@ fn rejoined_player_app(session: SessionState) -> App {
 
 #[test]
 fn player_animation_frames_match_the_sheet_rows() {
+    let columns = super::PLAYER_ATLAS_COLUMNS;
     let mut animation = WalkAnim::default();
-    assert_eq!(player_atlas_index(&animation), 0);
+    assert_eq!(player_atlas_index(&animation, None, false), 0);
 
     animation.frame = 1;
-    assert_eq!(player_atlas_index(&animation), 1);
+    assert_eq!(player_atlas_index(&animation, None, false), 1);
 
     animation.moving = true;
     for frame in 0..4 {
         animation.frame = frame;
-        assert_eq!(player_atlas_index(&animation), frame + 4);
+        assert_eq!(player_atlas_index(&animation, None, false), columns + frame);
     }
+
+    animation.sprinting = true;
+    assert_eq!(player_atlas_index(&animation, None, false), 2 * columns + 3);
+
+    assert_eq!(
+        player_atlas_index(&animation, Some(1), false),
+        3 * columns + 1
+    );
+    assert_eq!(player_atlas_index(&animation, Some(1), true), 4 * columns);
+}
+
+#[test]
+fn hurt_pose_plays_after_damage_and_expires() {
+    let mut app = App::new();
+    app.add_plugins(MinimalPlugins)
+        .add_systems(Update, super::update_player_hurt);
+    let player = app
+        .world_mut()
+        .spawn((
+            super::Player,
+            Health::new(100.0),
+            super::PlayerHurt::default(),
+        ))
+        .id();
+
+    app.update();
+    assert_eq!(
+        app.world()
+            .get::<super::PlayerHurt>(player)
+            .unwrap()
+            .frame(),
+        None
+    );
+
+    app.world_mut().get_mut::<Health>(player).unwrap().current = 80.0;
+    app.update();
+    assert_eq!(
+        app.world()
+            .get::<super::PlayerHurt>(player)
+            .unwrap()
+            .frame(),
+        Some(0)
+    );
+
+    app.world_mut()
+        .get_mut::<super::PlayerHurt>(player)
+        .unwrap()
+        .timer = 0.01;
+    assert_eq!(
+        app.world()
+            .get::<super::PlayerHurt>(player)
+            .unwrap()
+            .frame(),
+        Some(1)
+    );
+
+    app.world_mut().get_mut::<Health>(player).unwrap().current = 0.0;
+    app.world_mut()
+        .get_mut::<super::PlayerHurt>(player)
+        .unwrap()
+        .timer = 0.0;
+    app.update();
+    assert_eq!(
+        app.world()
+            .get::<super::PlayerHurt>(player)
+            .unwrap()
+            .frame(),
+        None
+    );
 }
 
 #[test]

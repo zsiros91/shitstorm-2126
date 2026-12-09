@@ -11,13 +11,16 @@ mod enemy;
 mod fx;
 mod gameplay;
 mod healthbar;
+mod interaction;
 mod lobby;
 mod logfile;
 mod menu;
 mod modes;
 mod net;
+mod perf;
 mod player;
 mod session;
+mod spatial;
 mod states;
 mod turret;
 mod ui;
@@ -115,12 +118,14 @@ fn main() {
         )
         .add_plugins((
             gameplay::GameplayPlugin,
+            collision::CollisionPlugin,
             session::SessionPlugin,
             assets::GameAssetsPlugin,
             fx::FxPlugin,
             camera::CameraPlugin,
             arena::ArenaPlugin,
             healthbar::HealthBarPlugin,
+            interaction::InteractionPlugin,
         ))
         .add_plugins((
             player::PlayerPlugin,
@@ -135,6 +140,7 @@ fn main() {
             ui::UiPlugin,
             debug::DebugPlugin,
             net::NetPlugin,
+            perf::PerfPlugin,
         ))
         .run();
 }

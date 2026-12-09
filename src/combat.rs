@@ -2,7 +2,7 @@ use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::arena::Arena;
-use crate::collision::{Collider, StaticCollider, segment_aabb_toi, segment_circle_toi};
+use crate::collision::{Collider, StaticColliders, segment_aabb_toi, segment_circle_toi};
 use crate::debug::DebugFlags;
 use crate::enemy::Enemy;
 use crate::fx::{
@@ -12,11 +12,10 @@ use crate::player::{Player, PlayerOwner};
 use crate::session::{
     MatchFinished, MatchResult, PlayerSlot, SessionRole, SessionState, authority_active,
 };
+use crate::spatial::SpatialGrid;
 use crate::states::{GameSet, GameState, Paused};
 use crate::turret::Turret;
-use std::collections::HashMap;
 
-const PROJECTILE_GRID_CELL_SIZE: f32 = 64.0;
 const BLAST_EXPLOSION_RADIUS: f32 = 32.0;
 pub const BULLET_SPRITE_SIZE: Vec2 = Vec2::new(20.0, 3.5);
 
@@ -37,6 +36,14 @@ impl Health {
         } else {
             (self.current / self.max).clamp(0.0, 1.0)
         }
+    }
+
+    pub fn is_full(&self) -> bool {
+        self.current >= self.max
+    }
+
+    pub fn heal(&mut self, amount: f32) {
+        self.current = (self.current + amount).min(self.max);
     }
 }
 
@@ -123,6 +130,29 @@ pub struct ProjectileVisual {
     pub kind: ProjectileKind,
 }
 
+/// Everything a client needs to fly a projectile by itself. It is replicated once at
+/// spawn, instead of streaming a new position for every projectile every tick.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ProjectileLaunch {
+    pub position: Vec3,
+    pub angle: f32,
+    pub velocity: Vec2,
+}
+
+impl ProjectileLaunch {
+    pub fn new(transform: &Transform, velocity: Vec2) -> Self {
+        Self {
+            position: transform.translation,
+            angle: transform.rotation.to_euler(EulerRot::XYZ).2,
+            velocity,
+        }
+    }
+
+    pub fn transform(&self) -> Transform {
+        Transform::from_translation(self.position).with_rotation(Quat::from_rotation_z(self.angle))
+    }
+}
+
 #[derive(Component, Clone, Copy, Debug, Default)]
 pub struct BlastProjectile;
 
@@ -147,13 +177,6 @@ pub struct Damage {
 }
 
 #[derive(Clone, Copy)]
-struct SpatialEntry {
-    entity: Option<Entity>,
-    position: Vec2,
-    collider: Collider,
-}
-
-#[derive(Clone, Copy)]
 enum ProjectileTarget {
     Damageable(Entity),
     Blast(Entity),
@@ -161,82 +184,11 @@ enum ProjectileTarget {
 }
 
 #[derive(Default)]
-struct SpatialGrid {
-    cells: HashMap<IVec2, Vec<usize>>,
-    entries: Vec<SpatialEntry>,
-    max_extent: Vec2,
-}
-
-impl SpatialGrid {
-    fn clear(&mut self) {
-        self.entries.clear();
-        self.max_extent = Vec2::ZERO;
-        for entries in self.cells.values_mut() {
-            entries.clear();
-        }
-    }
-
-    fn insert(&mut self, entity: Option<Entity>, position: Vec2, collider: Collider) {
-        let index = self.entries.len();
-        let extent = collider_half_extent(collider);
-        self.max_extent = self.max_extent.max(extent);
-        self.entries.push(SpatialEntry {
-            entity,
-            position,
-            collider,
-        });
-        self.cells
-            .entry(spatial_cell(position))
-            .or_default()
-            .push(index);
-    }
-
-    fn for_segment_candidates(
-        &self,
-        start: Vec2,
-        end: Vec2,
-        projectile_radius: f32,
-        mut visit: impl FnMut(&SpatialEntry),
-    ) {
-        let padding = self.max_extent + Vec2::splat(projectile_radius);
-        let min = start.min(end) - padding;
-        let max = start.max(end) + padding;
-        let min_cell = spatial_cell(min);
-        let max_cell = spatial_cell(max);
-
-        for y in min_cell.y..=max_cell.y {
-            for x in min_cell.x..=max_cell.x {
-                if let Some(indices) = self.cells.get(&IVec2::new(x, y)) {
-                    for &index in indices {
-                        visit(&self.entries[index]);
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[derive(Default)]
 pub(crate) struct ProjectileSpatialIndex {
-    obstacles: SpatialGrid,
     enemies: SpatialGrid,
     players: SpatialGrid,
     turrets: SpatialGrid,
     blasts: SpatialGrid,
-}
-
-fn spatial_cell(position: Vec2) -> IVec2 {
-    IVec2::new(
-        (position.x / PROJECTILE_GRID_CELL_SIZE).floor() as i32,
-        (position.y / PROJECTILE_GRID_CELL_SIZE).floor() as i32,
-    )
-}
-
-fn collider_half_extent(collider: Collider) -> Vec2 {
-    match collider {
-        Collider::Circle { radius } => Vec2::splat(radius),
-        Collider::Aabb { half } => half,
-    }
 }
 
 #[derive(Message, Debug)]
@@ -296,15 +248,7 @@ pub fn bullet_collision(
     turrets: Query<(Entity, &Transform, &Collider), With<Turret>>,
     players: Query<(Entity, &Transform, &Hurtbox), (With<Player>, Without<Bullet>, Without<Dead>)>,
     blast_targets: Query<(Entity, &Transform, &Bullet, &BlastProjectile)>,
-    statics: Query<
-        (&Transform, &StaticCollider),
-        (
-            Without<Enemy>,
-            Without<Player>,
-            Without<Bullet>,
-            Without<Turret>,
-        ),
-    >,
+    static_colliders: Res<StaticColliders>,
     mut spatial_index: Local<ProjectileSpatialIndex>,
     mut damage: MessageWriter<Damage>,
     mut blast_detonated: MessageWriter<BlastDetonated>,
@@ -313,16 +257,10 @@ pub fn bullet_collision(
 ) {
     let dt = time.delta_secs();
 
-    spatial_index.obstacles.clear();
     spatial_index.enemies.clear();
     spatial_index.players.clear();
     spatial_index.turrets.clear();
     spatial_index.blasts.clear();
-    for (transform, collider) in &statics {
-        spatial_index
-            .obstacles
-            .insert(None, transform.translation.xy(), collider.0);
-    }
     for (entity, transform, collider, _) in &mut enemies {
         spatial_index
             .enemies
@@ -362,9 +300,17 @@ pub fn bullet_collision(
         let is_blast = blast_projectile.is_some();
 
         let mut nearest_obstacle = None;
-        spatial_index
-            .obstacles
+        static_colliders
+            .grid()
             .for_segment_candidates(start, end, bullet.radius, |obstacle| {
+                // Turrets are static colliders for movement, but friendly rounds fly over them
+                // and hostile rounds treat them as targets below.
+                if obstacle
+                    .entity
+                    .is_some_and(|entity| turrets.contains(entity))
+                {
+                    return;
+                }
                 let hit_t = match obstacle.collider {
                     Collider::Circle { radius } => {
                         segment_circle_toi(start, end, obstacle.position, radius + bullet.radius)

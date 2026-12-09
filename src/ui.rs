@@ -13,6 +13,8 @@ use crate::ui_theme::{
 };
 use crate::weapon::WeaponState;
 
+const CONTROLS_HINT: &str = "WASD MOVE   SHIFT SPRINT   LMB FIRE   1/2/3 WEAPON   R RELOAD   T TURRET   E/B/C REPAIR/BATTERY/AMMO   H HEAL";
+
 pub const ZONE_NAME: &str = "DUSTWIND JUNCTION";
 
 #[derive(Component, Clone, Copy)]
@@ -402,9 +404,7 @@ fn spawn_hud(mut commands: Commands, assets: Res<GameAssets>) {
                     bottom: Val::Px(70.0),
                     ..default()
                 },
-                Text::new(
-                    "WASD MOVE   SHIFT SPRINT   LMB FIRE   1/2/3 SWITCH WEAPON   R RELOAD   T TURRET",
-                ),
+                Text::new(CONTROLS_HINT),
                 ui_font(&assets, 12.0, false),
                 TextColor(Color::srgba(0.66, 0.72, 0.7, 0.92)),
                 TextShadow {
@@ -760,8 +760,7 @@ fn update_hud(
             }
             HudText::Hint => {
                 text.0 = if local_alive {
-                    "WASD MOVE   SHIFT SPRINT   LMB FIRE   1/2/3 SWITCH WEAPON   R RELOAD   T TURRET"
-                        .to_string()
+                    CONTROLS_HINT.to_string()
                 } else {
                     format!(
                         "SPECTATING {}   //   {} IS DOWN",
