@@ -10,14 +10,11 @@ use crate::combat::{
 };
 use crate::enemy::Enemy;
 use crate::fx::{FadeOut, FxEvent, FxOutbox, spawn_casing};
-use crate::healthbar::{BarFlash, spawn_health_bar};
-use crate::items::ItemId;
+use crate::items::{ItemId, ItemStack, spawn_ground_item};
 use crate::player::{Aim, PlayerOwner};
 use crate::session::{PlayerAction, SlotAction, authority_active};
 use crate::states::{GameSet, GameState};
-use crate::turret_inventory::{BATTERY_ITEM_CHARGE, ROUNDS_PER_AMMO, TurretInventory};
-use crate::ui_theme::ui_font;
-use crate::weapon::{Weapon, WeaponItem, shot_spread};
+use crate::weapon::{Weapon, WeaponItem, WeaponKind, shot_spread};
 use vleue_navigator::prelude::PrimitiveObstacle;
 
 pub(crate) const TURRET_SIZE: Vec2 = Vec2::splat(38.0);
@@ -37,24 +34,29 @@ const TURRET_AIM_TOLERANCE: f32 = 0.08;
 const TURRET_MUZZLE_OFFSET: f32 = 23.0;
 /// A turret golyói a fegyvertől függetlenül ekkorák és nem lökik hátra a célt.
 const TURRET_BULLET_RADIUS: f32 = 4.0;
+/// Egy lőszerdoboz ennyi lövést ad.
+pub(crate) const ROUNDS_PER_AMMO: u32 = 30;
+/// Egy elem ennyit tölt a turret akkumulátorán (a max. töltés 100).
+pub(crate) const BATTERY_ITEM_CHARGE: f32 = 25.0;
+/// A turret ennyi lövést tárolhat összesen (nyolc doboz).
+pub(crate) const TURRET_AMMO_MAX: u32 = 8 * ROUNDS_PER_AMMO;
+/// A turret beépített fegyvere; nincs fegyvercsere.
+const STARTING_WEAPON: WeaponKind = WeaponKind::RifleAutoG36;
+/// Megsemmisüléskor ennyi hulladék kerül a földre (db / tárgy).
+const LOOT_SCRAP: [u32; 3] = [2, 2, 2];
+const LOOT_RING_RADIUS: f32 = 20.0;
 
 const BAR_WIDTH: f32 = 32.0;
 const HEALTH_BAR_OFFSET_Y: f32 = 38.0;
-const AMMO_TEXT_OFFSET_Y: f32 = 31.0;
+const AMMO_BAR_OFFSET_Y: f32 = 31.0;
 const BATTERY_BAR_OFFSET_Y: f32 = 24.0;
-/// A szöveget nagy betűmérettel rajzoljuk, és a kamera nagyításával arányosan kicsinyítjük,
-/// így a pixel art világban is éles marad.
-const AMMO_TEXT_FONT_SIZE: f32 = 15.0;
-const AMMO_TEXT_SCALE: f32 = 1.0 / 3.0;
 
 #[derive(Component)]
 #[require(Battery)]
 pub(crate) struct Turret {
-    /// A turret fegyvere: a sebzést, a tűzgyorsaságot, a szórást, a sörétek számát, az
-    /// áttörést és a golyósebességet innen örökli. A tára itt nem számít.
+    /// A turret beépített fegyvere: a sebzést, a tűzgyorsaságot, a szórást, a sörétek
+    /// számát, az áttörést és a golyósebességet innen örökli.
     weapon: Weapon,
-    /// A már betöltött lövések; ha elfogynak, a turret újabb dobozt nyit a rácsából.
-    loaded: u32,
     range: f32,
     turn_speed: f32,
     muzzle_offset: f32,
@@ -92,7 +94,7 @@ impl Battery {
 
 #[derive(Component, Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct TurretState {
-    /// Az összes hátralévő lövés: a betöltött és a rácsban lévő dobozok együtt.
+    /// A hátralévő lövések száma.
     pub ammo: u32,
     pub head_angle: f32,
 }
@@ -100,7 +102,7 @@ pub struct TurretState {
 impl TurretState {
     fn basic() -> Self {
         Self {
-            ammo: crate::turret_inventory::AMMO_TARGET_BOXES * ROUNDS_PER_AMMO,
+            ammo: TURRET_AMMO_MAX,
             head_angle: 0.0,
         }
     }
@@ -112,42 +114,14 @@ struct TurretPlacement {
 }
 
 impl Turret {
-    pub(crate) fn new(weapon: WeaponItem) -> Self {
-        let weapon = Weapon::equipped(weapon);
+    pub(crate) fn basic() -> Self {
+        let weapon = Weapon::equipped(WeaponItem::full(STARTING_WEAPON));
         Self {
-            range: Self::range_with(&weapon),
+            range: TURRET_RANGE.min(weapon.range),
             weapon,
-            loaded: 0,
             turn_speed: TURRET_HEAD_TURN_SPEED,
             muzzle_offset: TURRET_MUZZLE_OFFSET,
         }
-    }
-
-    pub(crate) fn basic() -> Self {
-        Self::new(TurretInventory::starting().weapon)
-    }
-
-    /// Fegyvercsere: a turret az új fegyver tulajdonságait örökli.
-    fn set_weapon(&mut self, weapon: WeaponItem) {
-        *self = Self {
-            loaded: self.loaded,
-            ..Self::new(weapon)
-        };
-    }
-
-    /// A turret hatótávja a fegyverével: a turret saját határáig.
-    pub(crate) fn range_with(weapon: &Weapon) -> f32 {
-        TURRET_RANGE.min(weapon.range)
-    }
-
-    /// Az összes hátralévő lövés a betöltött és a rácsban tárolt dobozokkal együtt.
-    fn rounds(&self, inventory: &TurretInventory) -> u32 {
-        self.loaded + inventory.ammo_boxes() * ROUNDS_PER_AMMO
-    }
-
-    #[cfg(test)]
-    pub(crate) fn loaded(&self) -> u32 {
-        self.loaded
     }
 
     #[cfg(test)]
@@ -159,31 +133,40 @@ impl Turret {
 #[derive(Component)]
 pub(crate) struct TurretHead;
 
-/// A turret feletti akkumulátor-sáv (a lőszert szám mutatja).
+/// One of the three bars stacked above a turret.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TurretBarKind {
+    Health,
+    Ammo,
+    Battery,
+}
+
+impl TurretBarKind {
+    fn offset_y(self) -> f32 {
+        match self {
+            Self::Health => HEALTH_BAR_OFFSET_Y,
+            Self::Ammo => AMMO_BAR_OFFSET_Y,
+            Self::Battery => BATTERY_BAR_OFFSET_Y,
+        }
+    }
+
+    /// Friendly colours that match the game's palette: red health, dark gold ammo and
+    /// green battery.
+    fn color(self) -> Color {
+        match self {
+            Self::Health => Color::srgb(0.88, 0.22, 0.16),
+            Self::Ammo => Color::srgb(0.76, 0.58, 0.18),
+            Self::Battery => Color::srgb(0.32, 0.84, 0.34),
+        }
+    }
+}
+
+/// A turret bar above the turret, either its background or its fill.
 #[derive(Component)]
 struct TurretBar {
     owner: Entity,
+    kind: TurretBarKind,
     fill: bool,
-}
-
-/// A turret feletti lőszerszám.
-#[derive(Component)]
-struct TurretAmmoText {
-    owner: Entity,
-}
-
-fn battery_color() -> Color {
-    Color::srgb(0.42, 0.92, 0.26)
-}
-
-fn ammo_text_color(rounds: u32) -> Color {
-    if rounds == 0 {
-        Color::srgb(0.95, 0.3, 0.22)
-    } else if rounds < ROUNDS_PER_AMMO {
-        Color::srgb(0.95, 0.72, 0.2)
-    } else {
-        Color::srgb(0.9, 0.9, 0.86)
-    }
 }
 
 pub struct TurretPlugin;
@@ -317,7 +300,6 @@ fn spawn_turret(commands: &mut Commands, assets: &GameAssets, position: Vec2) ->
             Transform::from_xyz(position.x, position.y, y_sort(position.y - 19.0)),
             Turret::basic(),
             TurretState::basic(),
-            TurretInventory::starting(),
             Health::new(TURRET_HEALTH),
             HitFlash::default(),
             Collider::circle(TURRET_COLLISION_RADIUS),
@@ -348,92 +330,62 @@ fn spawn_turret(commands: &mut Commands, assets: &GameAssets, position: Vec2) ->
         ));
     });
 
-    spawn_turret_bars(commands, assets, entity, position);
+    spawn_turret_bars(commands, entity, position);
     entity
 }
 
-/// Spawns the Health bar, the ammo count and the Battery bar stacked above a turret.
-/// Shared by the host and by clients that attach views to replicated turrets.
-pub(crate) fn spawn_turret_bars(
-    commands: &mut Commands,
-    assets: &GameAssets,
-    owner: Entity,
-    position: Vec2,
-) {
-    spawn_health_bar(
-        commands,
-        owner,
-        position,
-        BAR_WIDTH,
-        HEALTH_BAR_OFFSET_Y,
-        false,
-    );
-    commands.spawn((
-        Text2d::new(""),
-        ui_font(assets, AMMO_TEXT_FONT_SIZE, true),
-        TextColor(ammo_text_color(u32::MAX)),
-        Transform::from_xyz(position.x, position.y + AMMO_TEXT_OFFSET_Y, Z_BRIGHT + 4.0)
-            .with_scale(Vec3::splat(AMMO_TEXT_SCALE)),
-        TurretAmmoText { owner },
-        DespawnOnExit(GameState::Playing),
-    ));
-    spawn_battery_bar(commands, owner, position);
+/// Spawns the health, ammo and battery bars stacked above a turret. Shared by the host
+/// and by clients that attach views to replicated turrets.
+pub(crate) fn spawn_turret_bars(commands: &mut Commands, owner: Entity, position: Vec2) {
+    spawn_turret_bar(commands, owner, position, TurretBarKind::Health);
+    spawn_turret_bar(commands, owner, position, TurretBarKind::Ammo);
+    spawn_turret_bar(commands, owner, position, TurretBarKind::Battery);
 }
 
-fn spawn_battery_bar(commands: &mut Commands, owner: Entity, position: Vec2) {
+fn spawn_turret_bar(commands: &mut Commands, owner: Entity, position: Vec2, kind: TurretBarKind) {
+    let offset_y = kind.offset_y();
     commands.spawn((
         Sprite::from_color(
             Color::srgba(0.03, 0.04, 0.05, 0.85),
             Vec2::new(BAR_WIDTH + 4.0, 6.0),
         ),
-        Transform::from_xyz(
-            position.x,
-            position.y + BATTERY_BAR_OFFSET_Y,
-            Z_BRIGHT + 3.0,
-        ),
-        TurretBar { owner, fill: false },
+        Transform::from_xyz(position.x, position.y + offset_y, Z_BRIGHT + 3.0),
+        TurretBar {
+            owner,
+            kind,
+            fill: false,
+        },
         DespawnOnExit(GameState::Playing),
     ));
     commands.spawn((
-        Sprite::from_color(battery_color(), Vec2::new(BAR_WIDTH, 3.0)),
-        Transform::from_xyz(
-            position.x,
-            position.y + BATTERY_BAR_OFFSET_Y,
-            Z_BRIGHT + 4.0,
-        ),
-        TurretBar { owner, fill: true },
-        BarFlash::default(),
+        Sprite::from_color(kind.color(), Vec2::new(BAR_WIDTH, 3.0)),
+        Transform::from_xyz(position.x, position.y + offset_y, Z_BRIGHT + 4.0),
+        TurretBar {
+            owner,
+            kind,
+            fill: true,
+        },
         DespawnOnExit(GameState::Playing),
     ));
 }
 
-/// Elfér-e egy tárolt elem az akkumulátorban (ekkor a turret automatikusan felhasználja).
-fn battery_wants_item(battery: &Battery, inventory: &TurretInventory) -> bool {
-    inventory.batteries() > 0 && battery.charge + BATTERY_ITEM_CHARGE <= battery.max
-}
-
-fn feed_battery(battery: &mut Battery, inventory: &mut TurretInventory) {
-    if inventory.take_one(ItemId::Battery) {
-        battery.recharge(BATTERY_ITEM_CHARGE);
+/// Megsemmisült turret zsákmánya: némi hulladék a turret helye körül.
+pub(crate) fn spawn_turret_scrap(commands: &mut Commands, at: Vec2) {
+    for (index, count) in LOOT_SCRAP.iter().enumerate() {
+        spawn_ground_item(
+            commands,
+            ItemStack::new(ItemId::MetalScrap, *count),
+            loot_position(at, index),
+        );
     }
 }
 
-/// Új dobozt nyit a rácsból, ha a betöltött lövések elfogytak.
-fn reload_from_box(turret: &mut Turret, inventory: &mut TurretInventory) {
-    if turret.loaded == 0 && inventory.take_one(ItemId::Ammo) {
-        turret.loaded = ROUNDS_PER_AMMO;
-    }
-}
-
-/// Kivesz egy lövést; ha a betöltöttek elfogytak, előbb új dobozt nyit. `false`, ha nincs
-/// több lőszer.
-fn take_round(turret: &mut Turret, inventory: &mut TurretInventory) -> bool {
-    reload_from_box(turret, inventory);
-    let Some(left) = turret.loaded.checked_sub(1) else {
-        return false;
-    };
-    turret.loaded = left;
-    true
+/// A `at` körüli gyűrűkön, az aranymetszés szögével szétosztott pontok.
+fn loot_position(at: Vec2, index: usize) -> Vec2 {
+    let golden_angle = std::f32::consts::PI * (3.0 - 5.0_f32.sqrt());
+    let ring = (index / 8) as f32;
+    let radius = LOOT_RING_RADIUS + ring * 10.0;
+    at + Vec2::from_angle(index as f32 * golden_angle) * radius
 }
 
 fn update_turrets(
@@ -443,13 +395,7 @@ fn update_turrets(
     mut fx: ResMut<FxOutbox>,
     enemies: Query<(Entity, &Transform), With<Enemy>>,
     mut turrets: Query<
-        (
-            &Transform,
-            &mut Turret,
-            &mut TurretState,
-            &mut Battery,
-            &mut TurretInventory,
-        ),
+        (&Transform, &mut Turret, &mut TurretState, &mut Battery),
         (Without<TurretHead>, Without<Enemy>),
     >,
     colliders: Res<StaticColliders>,
@@ -461,26 +407,12 @@ fn update_turrets(
     let dt = time.delta_secs();
     // Process each head with its parent turret directly, avoiding a head scan per turret.
     for (parent, mut head_transform) in &mut heads {
-        let Ok((turret_transform, mut turret, mut state, mut battery, mut inventory)) =
+        let Ok((turret_transform, mut turret, mut state, mut battery)) =
             turrets.get_mut(parent.parent())
         else {
             continue;
         };
         turret.weapon.cooldown = (turret.weapon.cooldown - dt).max(0.0);
-        if turret.weapon.kind != inventory.weapon.kind {
-            let weapon = inventory.weapon;
-            turret.set_weapon(weapon);
-        }
-        // A rácsban tárolt elem automatikusan az akkumulátorba kerül, ha belefér. A rácsot
-        // csak tényleges változáskor érintjük, hogy ne replikálódjon feleslegesen.
-        if battery_wants_item(&battery, &inventory) {
-            feed_battery(&mut battery, &mut inventory);
-        }
-        // Maintenance changes the authoritative values; mirror them for replication.
-        let rounds = turret.rounds(&inventory);
-        if state.ammo != rounds {
-            state.ammo = rounds;
-        }
         if battery.charge < TURRET_BATTERY_PER_SHOT {
             continue;
         }
@@ -506,23 +438,13 @@ fn update_turrets(
         state.head_angle = angle;
 
         if turret.weapon.cooldown > 0.0
-            || rounds == 0
+            || state.ammo == 0
             || shortest_angle_difference(angle, target_angle).abs() > TURRET_AIM_TOLERANCE
         {
             continue;
         }
 
-        // A rács csak akkor módosul (és replikálódik), ha új dobozt kell nyitni.
-        let fired = if turret.loaded > 0 {
-            turret.loaded -= 1;
-            true
-        } else {
-            take_round(&mut turret, &mut inventory)
-        };
-        if !fired {
-            continue;
-        }
-        state.ammo = turret.rounds(&inventory);
+        state.ammo -= 1;
         battery.charge -= TURRET_BATTERY_PER_SHOT;
         turret.weapon.cooldown = turret.weapon.fire_interval;
         fire_turret(&mut commands, &assets, &mut fx, origin, angle, &turret);
@@ -637,24 +559,11 @@ fn fire_turret(
 
 fn update_turret_bars(
     mut commands: Commands,
-    owners: Query<(&Transform, &TurretState, &Battery), Without<TurretBar>>,
-    mut bars: Query<
-        (Entity, &TurretBar, &mut Transform, &mut Sprite),
-        (Without<TurretAmmoText>, Without<TurretState>),
-    >,
-    mut texts: Query<
-        (
-            Entity,
-            &TurretAmmoText,
-            &mut Transform,
-            &mut Text2d,
-            &mut TextColor,
-        ),
-        (Without<TurretBar>, Without<TurretState>),
-    >,
+    owners: Query<(&Transform, &Health, &TurretState, &Battery), Without<TurretBar>>,
+    mut bars: Query<(Entity, &TurretBar, &mut Transform, &mut Sprite)>,
 ) {
     for (entity, bar, mut transform, mut sprite) in &mut bars {
-        let Ok((owner_transform, _, battery)) = owners.get(bar.owner) else {
+        let Ok((owner_transform, health, state, battery)) = owners.get(bar.owner) else {
             // Replicated components can arrive after the entity; only a gone owner ends the bar.
             if commands.get_entity(bar.owner).is_err() {
                 commands.entity(entity).despawn();
@@ -663,33 +572,17 @@ fn update_turret_bars(
         };
 
         let position = owner_transform.translation.xy();
-        let fraction = battery.fraction();
+        let fraction = match bar.kind {
+            TurretBarKind::Health => health.fraction(),
+            TurretBarKind::Ammo => state.ammo as f32 / TURRET_AMMO_MAX as f32,
+            TurretBarKind::Battery => battery.fraction(),
+        };
         transform.translation.x = position.x;
-        transform.translation.y = position.y + BATTERY_BAR_OFFSET_Y;
+        transform.translation.y = position.y + bar.kind.offset_y();
         if bar.fill {
             let width = BAR_WIDTH * fraction.max(0.001);
             sprite.custom_size = Some(Vec2::new(width, 3.0));
             transform.translation.x = position.x - BAR_WIDTH * 0.5 + width * 0.5;
-        }
-    }
-
-    for (entity, label, mut transform, mut text, mut color) in &mut texts {
-        let Ok((owner_transform, state, _)) = owners.get(label.owner) else {
-            if commands.get_entity(label.owner).is_err() {
-                commands.entity(entity).despawn();
-            }
-            continue;
-        };
-        let position = owner_transform.translation.xy();
-        transform.translation.x = position.x;
-        transform.translation.y = position.y + AMMO_TEXT_OFFSET_Y;
-        let value = state.ammo.to_string();
-        if text.0 != value {
-            text.0 = value;
-        }
-        let tint = ammo_text_color(state.ammo);
-        if color.0 != tint {
-            color.0 = tint;
         }
     }
 }

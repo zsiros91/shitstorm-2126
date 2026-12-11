@@ -12,14 +12,10 @@
 
 use bevy::prelude::*;
 
-use super::{
-    Inventory, InventoryOpen, Slot, SlotContent, TURRET_WEAPON_INDEX, TurretPanel, content_at,
-    slot_of,
-};
+use super::{Inventory, InventoryOpen, Slot, SlotContent, content_at, slot_of};
 use crate::player::{Player, PlayerOwner};
 use crate::session::{PlayerAction, SessionState, SlotAction};
 use crate::states::{GameState, gameplay_active};
-use crate::turret_inventory::TurretInventory;
 
 pub(super) const DROP_KEY: KeyCode = KeyCode::KeyG;
 
@@ -63,9 +59,8 @@ pub(super) fn drag_amount(button: MouseButton, content: SlotContent) -> u32 {
     }
 }
 
-/// Elengedéskor: másik slot fölött áthelyezés (ha a két slot fajtája egyezik, a két
-/// panel között is), a panelen kívül eldobás, egyébként mégse. A turret fegyvere
-/// zárolt: csak cserélhető, a földre nem dobható.
+/// Elengedéskor: másik slot fölött áthelyezés (ha a két slot fajtája egyezik), a panelen
+/// kívül eldobás, egyébként mégse.
 pub(super) fn resolve_release(source: usize, target: Option<usize>, over_panel: bool) -> Release {
     let kind = |index| slot_of(index).map(Slot::is_weapon);
     match target {
@@ -73,7 +68,7 @@ pub(super) fn resolve_release(source: usize, target: Option<usize>, over_panel: 
             Release::Move { to }
         }
         Some(_) => Release::Cancel,
-        None if !over_panel && source != TURRET_WEAPON_INDEX => Release::Drop,
+        None if !over_panel => Release::Drop,
         None => Release::Cancel,
     }
 }
@@ -108,13 +103,11 @@ pub(super) fn add_systems(app: &mut App) {
 
 fn reset(
     mut open: ResMut<InventoryOpen>,
-    mut turret_panel: ResMut<TurretPanel>,
     mut drag: ResMut<DragState>,
     mut selection: ResMut<Selection>,
     mut cursor: ResMut<PanelCursor>,
 ) {
     open.0 = false;
-    *turret_panel = TurretPanel::default();
     *drag = DragState::default();
     *selection = Selection::default();
     *cursor = PanelCursor::default();
@@ -135,9 +128,7 @@ fn drag_input(
     open: Res<InventoryOpen>,
     session: Res<SessionState>,
     cursor: Res<PanelCursor>,
-    turret_panel: Res<TurretPanel>,
     players: Query<(&PlayerOwner, &Inventory), With<Player>>,
-    turrets: Query<&TurretInventory>,
     mut drag: ResMut<DragState>,
     mut selection: ResMut<Selection>,
     mut actions: MessageWriter<SlotAction>,
@@ -151,7 +142,6 @@ fn drag_input(
     let Some(inventory) = local_inventory(&session, &players) else {
         return;
     };
-    let turret = turret_panel.0.and_then(|entity| turrets.get(entity).ok());
 
     let Some(current) = drag.0 else {
         for button in [MouseButton::Left, MouseButton::Right] {
@@ -159,7 +149,7 @@ fn drag_input(
                 continue;
             };
             selection.set_if_neq(Selection(Some(slot)));
-            if let Some(content) = content_at(inventory, turret, slot) {
+            if let Some(content) = content_at(inventory, slot) {
                 drag.0 = Some(Drag {
                     index: slot,
                     button,
@@ -173,10 +163,7 @@ fn drag_input(
     };
 
     // A forrás közben elfogyott vagy másik tárgy került a helyére: mégse.
-    let source_changed = !same_kind(
-        content_at(inventory, turret, current.index),
-        current.content,
-    );
+    let source_changed = !same_kind(content_at(inventory, current.index), current.content);
     let other = if current.button == MouseButton::Left {
         MouseButton::Right
     } else {
@@ -223,9 +210,7 @@ fn drop_key(
     cursor: Res<PanelCursor>,
     selection: Res<Selection>,
     drag: Res<DragState>,
-    turret_panel: Res<TurretPanel>,
     players: Query<(&PlayerOwner, &Inventory), With<Player>>,
-    turrets: Query<&TurretInventory>,
     mut actions: MessageWriter<SlotAction>,
 ) {
     if !open.0 || drag.0.is_some() || !keys.just_pressed(DROP_KEY) {
@@ -237,14 +222,11 @@ fn drop_key(
     let Some(index) = cursor.slot.or(selection.0) else {
         return;
     };
-    let turret = turret_panel.0.and_then(|entity| turrets.get(entity).ok());
-    let amount = match content_at(inventory, turret, index) {
+    let amount = match content_at(inventory, index) {
         Some(SlotContent::Stack(stack)) => {
             let one = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
             if one { 1 } else { wire(stack.count) }
         }
-        // A turret fegyvere zárolt.
-        Some(SlotContent::Weapon(_)) if index == TURRET_WEAPON_INDEX => return,
         Some(SlotContent::Weapon(_)) => 1,
         None => return,
     };

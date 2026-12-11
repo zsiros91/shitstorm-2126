@@ -1,8 +1,7 @@
 use bevy::prelude::*;
 
 use super::InteractKind;
-use crate::turret::TURRET_BATTERY_MAX;
-use crate::turret_inventory::{AMMO_TARGET_BOXES, BATTERY_ITEM_CHARGE};
+use crate::turret::{BATTERY_ITEM_CHARGE, ROUNDS_PER_AMMO, TURRET_AMMO_MAX, TURRET_BATTERY_MAX};
 
 /// Share of a target's maximum restored by one completed step.
 pub(super) const STEP_FRACTION: f32 = 0.15;
@@ -45,7 +44,7 @@ impl Job {
                 tick_seconds: 0.4,
             },
             Self::Service(InteractKind::Reload, _) => Rule {
-                step: 1.0 / AMMO_TARGET_BOXES as f32,
+                step: ROUNDS_PER_AMMO as f32 / TURRET_AMMO_MAX as f32,
                 tick_seconds: 0.3,
             },
             Self::Service(InteractKind::Heal, _) | Self::HealPartner(_) | Self::SelfHeal => {

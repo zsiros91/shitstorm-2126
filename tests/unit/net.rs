@@ -18,8 +18,7 @@ use crate::combat::{
 use crate::fx::{FxEvent, FxInbox, FxOutbox};
 use crate::gameplay::{ActiveGameMode, MatchStats, ObjectiveStatus};
 use crate::inventory::{
-    Inventory, InventoryNotice, SLOT_COUNT, TURRET_SLOT_BASE, TURRET_WEAPON_INDEX,
-    WEAPON_SLOT_BASE, process_inventory_ops,
+    Inventory, InventoryNotice, SLOT_COUNT, WEAPON_SLOT_BASE, process_inventory_ops,
 };
 use crate::items::{GroundItem, GroundWeapon, ItemDefs, ItemId, ItemStack, spawn_ground_item};
 use crate::pickup::process_pickups;
@@ -30,8 +29,7 @@ use crate::session::{
     SessionCommand, SessionRole, SessionState, SlotAction,
 };
 use crate::states::{GameState, Paused};
-use crate::turret::Turret;
-use crate::turret_inventory::TurretInventory;
+use crate::turret::{Turret, TurretState};
 use crate::weapon::{Weapon, WeaponItem, WeaponKind};
 
 fn lobby_app(session: SessionState) -> App {
@@ -1050,64 +1048,28 @@ fn a_guest_drops_a_weapon_but_never_the_last_one() {
     );
 }
 
-fn guest_turret(app: &mut App) -> Option<TurretInventory> {
-    let mut turrets = app.world_mut().query::<&TurretInventory>();
-    turrets.iter(app.world()).next().cloned()
+fn guest_turret_ammo(app: &mut App) -> Option<u32> {
+    let mut turrets = app.world_mut().query::<&TurretState>();
+    turrets.iter(app.world()).next().map(|state| state.ammo)
 }
 
 #[test]
-fn a_guest_loads_ammo_into_a_turret_and_swaps_its_gun_over_the_network() {
-    let (mut server_app, mut client_app, guest) = inventory_apps();
-    server_app
-        .world_mut()
-        .get_mut::<Inventory>(guest)
-        .unwrap()
-        .slots[0] = Some(ItemStack::new(ItemId::Ammo, 3));
+fn a_turrets_remaining_ammo_replicates_to_the_guest() {
+    let (mut server_app, mut client_app, _) = inventory_apps();
     server_app.world_mut().spawn((
         Replicated,
         Turret::basic(),
-        TurretInventory::starting(),
+        TurretState {
+            ammo: 120,
+            head_angle: 0.0,
+        },
         Transform::from_xyz(20.0, 0.0, 0.0),
     ));
+
     pump_until(
         &mut server_app,
         &mut client_app,
-        "turret replicated",
-        |_, c| {
-            guest_turret(c).is_some()
-                && guest_inventory(c).is_some_and(|inv| inv.slots[0].is_some())
-        },
+        "turret state replicated",
+        |_, c| guest_turret_ammo(c) == Some(120),
     );
-    let turret_cell = TURRET_SLOT_BASE as u8 + 1;
-
-    client_app
-        .world_mut()
-        .write_message(PlayerAction::MoveItem {
-            from: 0,
-            to: turret_cell,
-            amount: 3,
-        });
-    pump_until(
-        &mut server_app,
-        &mut client_app,
-        "ammo in the turret",
-        |_, c| {
-            guest_turret(c)
-                .is_some_and(|turret| turret.slots[1] == Some(ItemStack::new(ItemId::Ammo, 3)))
-                && guest_inventory(c).is_some_and(|inv| inv.slots[0].is_none())
-        },
-    );
-
-    client_app
-        .world_mut()
-        .write_message(PlayerAction::MoveItem {
-            from: WEAPON_SLOT_BASE as u8 + 1,
-            to: TURRET_WEAPON_INDEX as u8,
-            amount: 1,
-        });
-    pump_until(&mut server_app, &mut client_app, "weapon swap", |_, c| {
-        guest_turret(c).is_some_and(|turret| turret.weapon.kind == WeaponKind::SmgKrissVector)
-            && guest_inventory(c)
-                .is_some_and(|inv| inv.weapons[1].map(|w| w.kind) == Some(WeaponKind::RifleAutoG36))
-    });
 }

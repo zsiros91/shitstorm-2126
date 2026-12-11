@@ -8,7 +8,7 @@ pub(crate) enum ItemId {
     Medkit,
     Battery,
     MetalScrap,
-    /// Lőszerdoboz turretekhez (`turret_inventory::ROUNDS_PER_AMMO` lövés).
+    /// Lőszerdoboz turretekhez (`turret::ROUNDS_PER_AMMO` lövés).
     Ammo,
 }
 

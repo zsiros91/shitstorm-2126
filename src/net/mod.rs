@@ -30,7 +30,6 @@ use crate::session::{
 };
 use crate::states::{GameSet, GameState};
 use crate::turret::{Battery, Turret, TurretState};
-use crate::turret_inventory::TurretInventory;
 use crate::weapon::WeaponState;
 
 mod client;
@@ -79,7 +78,6 @@ impl Plugin for NetPlugin {
             .replicate::<ProjectileVisual>()
             .replicate::<TurretState>()
             .replicate::<Battery>()
-            .replicate::<TurretInventory>()
             .replicate::<Inventory>()
             .replicate::<GroundItem>()
             .replicate::<GroundWeapon>()

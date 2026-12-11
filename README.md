@@ -96,29 +96,27 @@ weapon in hand (`Weapon`) in step with the slots.
 
 ## Turrets, healing and revives
 
-Press `Y` next to a turret to open its inventory alongside the player's inventory; the
-player panel stays on the right and the turret panel opens on the left. The turret panel
-has a 4x3 grid for batteries and ammo, plus a weapon slot. Drag items between the panels
-to transfer them or swap weapons; only batteries and ammo fit in the turret grid. A newly
-placed turret starts with a G36 and eight boxes of ammo. Each ammo box contains 30 rounds.
-The turret inherits its weapon's damage, fire rate, spread, pellet count and other firing
-properties, with its range capped by the turret's own maximum. Batteries and ammo in its
-grid are consumed automatically as it operates.
+Place a turret with `T`; it comes with a fixed G36 and eight ammo boxes (240 rounds). The
+turret picks the nearest enemy in range with line of sight, turns its head at a limited
+rate and fires using the G36's damage, fire rate, spread and pellet count, with its range
+capped by the turret's own maximum. Each shot consumes one round and some battery charge;
+an empty battery or ammo pool stops it until serviced. The count above the battery bar
+shows the remaining rounds.
 
 Hold `E` / `B` / `C` next to a turret to repair it, recharge its battery or refill its
-ammo using one scrap, battery or ammo box at a time from the player's inventory. The `B`
-and `C` actions stop when the turret has enough charge or ammo for the configured target;
-dragging into the turret panel can store more. Destroyed turrets drop their weapon,
-remaining inventory and some metal scrap. Hold `H` to heal yourself, to heal an injured
+ammo using one scrap, battery or ammo box at a time from the player's inventory. Each
+battery item adds 25 charge and each ammo box adds 30 rounds, both capped at the turret's
+maximum; the holds stop when the turret is full. Destroyed turrets drop three stacks of
+two metal scrap.
+
+Hold `H` to heal yourself, to heal an injured
 partner next to you, or to revive a downed partner. Repair and healing progress in steps
-of 15% of the target's maximum; each battery item adds 25% charge and each ammo box adds
-30 rounds. The target's bar jumps and flashes when a step completes, while a grey bar
-over your head shows the progress of the whole hold. A revive is a single 2 second hold
-and brings the partner back with 40% health. Releasing the key or walking out of reach
-cancels the unfinished step. A small prompt next to the target lists only the keys that
-would help. Each shot drains a turret's battery and an empty battery stops it. The
-nearest turret or injured partner in reach gets a 2px `#E0E0E0` outline
-(`src/interaction/`, shader in `assets/shaders/sprite_outline.wgsl`).
+of 15% of the target's maximum. The target's bar jumps and flashes when a step completes,
+while a grey bar over your head shows the progress of the whole hold. A revive is a single
+2 second hold and brings the partner back with 40% health. Releasing the key or walking
+out of reach cancels the unfinished step. A small prompt next to the target lists only the
+keys that would help. The nearest turret or injured partner in reach gets a 2px `#E0E0E0`
+outline (`src/interaction/`, shader in `assets/shaders/sprite_outline.wgsl`).
 
 ## Building for Windows
 

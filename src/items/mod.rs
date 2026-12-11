@@ -19,7 +19,7 @@ pub(crate) use defs::{ItemDefs, ItemId, ItemStack};
 pub(crate) use drop::{MAX_DROPPED_ITEMS, drop_position, merge_target, oldest_dropped_to_evict};
 pub(crate) use icons::ItemIcons;
 pub(crate) use scatter::{ItemSeed, blocked_by_statics};
-pub(crate) use stacks::{add_to_slots, count_in, has_room_for, remove_one, transfer};
+pub(crate) use stacks::{add_to_slots, count_in, remove_one};
 pub(crate) use view::{ITEM_SIZE, ITEM_Z, ItemViewRef};
 
 /// A földön heverő tárgy. Replikált, a felvétel módosítja vagy despawnolja.

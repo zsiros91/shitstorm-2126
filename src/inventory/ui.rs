@@ -1,12 +1,9 @@
 //! Az inventory oldalpanel (a képernyő jobb oldalán, a szélesség harmada). Tab vagy I
-//! nyitja / zárja. Az Y a legközelebbi turret panelját is megnyitja a másik oldalon
-//! (`turret`).
+//! nyitja / zárja.
 //!
 //! A panel szakaszokból áll (fejléc, fegyverslotok, rács, részletek, súgó); új információ
 //! egy új szakasz hozzáadásával kerülhet bele a `spawn_panel`-ben. A tartalom csak akkor
 //! frissül, ha az `Inventory` (vagy a kijelölés / kurzor / a kézben lévő fegyver) megváltozott.
-
-mod turret;
 
 use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
@@ -14,15 +11,14 @@ use bevy::window::PrimaryWindow;
 
 use super::drag::{DragState, PanelCursor, Selection};
 use super::{
-    COLS, Inventory, InventoryOpen, ROWS, SLOT_COUNT, Slot, SlotContent, TURRET_WEAPON_INDEX,
-    TurretPanel, WEAPON_SLOT_BASE, WEAPON_SLOTS, content_at, slot_of, weapon_slot,
+    COLS, Inventory, InventoryOpen, ROWS, SLOT_COUNT, Slot, SlotContent, WEAPON_SLOT_BASE,
+    WEAPON_SLOTS, content_at, slot_of, weapon_slot,
 };
 use crate::assets::GameAssets;
 use crate::items::{ITEM_SIZE, ItemDefs, ItemIcons};
 use crate::player::{Player, PlayerOwner};
 use crate::session::SessionState;
 use crate::states::{GameState, gameplay_active};
-use crate::turret_inventory::{TurretInventory, weapon_summary};
 use crate::ui::{HUD_BOTTOM_STRIP_HEIGHT, HUD_RIGHT_TOP_HEIGHT};
 use crate::ui_theme::{
     DIVIDER, PANEL_BORDER, TEXT_INFO, TEXT_MUTED, TEXT_PRIMARY, TEXT_TITLE, ui_font,
@@ -237,19 +233,13 @@ pub(super) fn add_systems(app: &mut App) {
         (
             (
                 toggle_panel.run_if(gameplay_active),
-                turret::toggle.run_if(gameplay_active),
-                turret::keep_valid,
                 ensure_panel,
-                turret::ensure_panel,
                 sync_visibility,
-                turret::sync_visibility,
                 track_cursor,
             ),
             (
                 refresh_contents,
                 refresh_weapon_slots,
-                turret::refresh_slots,
-                turret::refresh_status,
                 style_slots,
                 refresh_details,
                 update_ghost,
@@ -560,8 +550,8 @@ fn spawn_slot(grid: &mut ChildSpawnerCommands, index: usize, layout: Layout, fon
     slot.insert(InventorySlot { index, icon, count });
 }
 
-/// Egy nagy fegyverslot (a játékosé vagy a turreté). A `tag` a fegyver "IN HAND" /
-/// "MOUNTED" jelölése, a `number` a bal felső sarokban lévő felirat.
+/// Egy nagy fegyverslot. A `tag` a fegyver "IN HAND" jelölése, a `number` a bal felső
+/// sarokban lévő felirat.
 fn spawn_weapon_slot(
     row: &mut ChildSpawnerCommands,
     assets: &GameAssets,
@@ -646,28 +636,20 @@ fn spawn_weapon_slot(
     ));
 }
 
-/// Melyik slot / a panel melyik része van a kurzor alatt. Zárt panelnél semmi. A turret
-/// panelje csak nyitva számít: egy rejtett node `RelativeCursorPosition`-je elavult maradna.
+/// Melyik slot / a panel melyik része van a kurzor alatt. Zárt panelnél semmi.
 fn track_cursor(
     open: Res<InventoryOpen>,
-    turret_panel: Res<TurretPanel>,
     frames: Query<&RelativeCursorPosition, With<PanelFrame>>,
-    turret_frames: Query<&RelativeCursorPosition, With<turret::TurretFrame>>,
     slots: Query<(&InventorySlot, &RelativeCursorPosition)>,
     mut cursor: ResMut<PanelCursor>,
 ) {
-    let turret_open = turret_panel.0.is_some();
     let next = if open.0 {
         PanelCursor {
             slot: slots
                 .iter()
-                .filter(|(slot, _)| {
-                    turret_open || !slot_of(slot.index).is_some_and(Slot::is_turret)
-                })
                 .find(|(_, position)| position.cursor_over)
                 .map(|(slot, _)| slot.index),
-            over_panel: frames.iter().any(|position| position.cursor_over)
-                || (turret_open && turret_frames.iter().any(|position| position.cursor_over)),
+            over_panel: frames.iter().any(|position| position.cursor_over),
         }
     } else {
         PanelCursor::default()
@@ -732,10 +714,9 @@ fn refresh_contents(
 fn live_content(
     inventory: &Inventory,
     state: Option<&WeaponState>,
-    turret: Option<&TurretInventory>,
     index: usize,
 ) -> Option<SlotContent> {
-    match content_at(inventory, turret, index)? {
+    match content_at(inventory, index)? {
         SlotContent::Weapon(mut item)
             if weapon_slot(index) == Some(usize::from(inventory.active_weapon)) =>
         {
@@ -775,11 +756,10 @@ fn refresh_weapon_slots(
     let icon_scale = panel.layout.weapon_icon_scale();
 
     for (slot, view) in &slots {
-        // A turret fegyverslotját a turret panel frissíti.
         if weapon_slot(slot.index).is_none() {
             continue;
         }
-        let item = match live_content(&inventory, Some(&state), None, slot.index) {
+        let item = match live_content(&inventory, Some(&state), slot.index) {
             Some(SlotContent::Weapon(item)) => Some(item),
             _ => None,
         };
@@ -888,9 +868,7 @@ fn refresh_details(
     cursor: Res<PanelCursor>,
     selection: Res<Selection>,
     drag: Res<DragState>,
-    turret_panel: Res<TurretPanel>,
     players: Query<(&PlayerOwner, &Inventory, Option<&WeaponState>), With<Player>>,
-    turrets: Query<&TurretInventory>,
     rebuilt: Query<(), Added<DetailsName>>,
     mut last: Local<Option<(Option<SlotContent>, usize)>>,
     mut name: Query<
@@ -939,7 +917,6 @@ fn refresh_details(
     else {
         return;
     };
-    let turret = turret_panel.0.and_then(|entity| turrets.get(entity).ok());
     // Húzás közben a kézben tartott tárgy adatai látszanak.
     let index = drag
         .0
@@ -949,7 +926,7 @@ fn refresh_details(
     let shown = drag
         .0
         .map(|drag| drag.content)
-        .or_else(|| live_content(inventory, state, turret, index?));
+        .or_else(|| live_content(inventory, state, index?));
     let key = (shown, inventory.used_slots());
     if *last == Some(key) && rebuilt.is_empty() {
         return;
@@ -966,18 +943,12 @@ fn refresh_details(
             None => Default::default(),
         },
         Some(SlotContent::Weapon(item)) => {
-            let info = if index == Some(TURRET_WEAPON_INDEX) {
-                format!("MOUNTED   {}", weapon_summary(item))
-            } else {
-                let hand = match index.and_then(weapon_slot) {
-                    Some(slot) if slot == usize::from(inventory.active_weapon) => {
-                        "IN HAND".to_string()
-                    }
-                    Some(slot) => format!("PRESS {} TO EQUIP", slot + 1),
-                    None => String::new(),
-                };
-                format!("MAGAZINE {} / {}   {hand}", item.mag, item.kind.mag_size())
+            let hand = match index.and_then(weapon_slot) {
+                Some(slot) if slot == usize::from(inventory.active_weapon) => "IN HAND".to_string(),
+                Some(slot) => format!("PRESS {} TO EQUIP", slot + 1),
+                None => String::new(),
             };
+            let info = format!("MAGAZINE {} / {}   {hand}", item.mag, item.kind.mag_size());
             (
                 item.kind.name().to_uppercase(),
                 info,

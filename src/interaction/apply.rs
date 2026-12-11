@@ -6,11 +6,12 @@ use super::focus::{closest_in_reach, needs_help};
 use super::{InteractIntent, InteractKind, InteractProgress};
 use crate::combat::{Dead, Health};
 use crate::inventory::Inventory;
-use crate::items::{ItemDefs, ItemId, ItemStack};
+use crate::items::ItemId;
 use crate::net::DisconnectedPlayer;
 use crate::player::{MoveIntent, Player};
-use crate::turret::{Battery, Turret};
-use crate::turret_inventory::{TurretInventory, ammo_missing_fraction, battery_missing_fraction};
+use crate::turret::{
+    BATTERY_ITEM_CHARGE, Battery, ROUNDS_PER_AMMO, TURRET_AMMO_MAX, Turret, TurretState,
+};
 
 const REVIVE_HEALTH_FRACTION: f32 = 0.4;
 
@@ -23,7 +24,6 @@ fn can_self_heal(health: &Health) -> bool {
 /// Everything an interaction can act on, and how to read and change it.
 #[derive(SystemParam)]
 pub(super) struct Targets<'w, 's> {
-    defs: Res<'w, ItemDefs>,
     turrets: Query<
         'w,
         's,
@@ -32,7 +32,7 @@ pub(super) struct Targets<'w, 's> {
             &'static Transform,
             &'static mut Health,
             &'static mut Battery,
-            &'static mut TurretInventory,
+            &'static mut TurretState,
         ),
         (With<Turret>, Without<Player>),
     >,
@@ -50,14 +50,6 @@ pub(super) struct Targets<'w, 's> {
         ),
         (With<Player>, Without<Turret>),
     >,
-}
-
-/// One item from the player's inventory into the turret's, if it fits.
-fn deposit(carried: &mut Inventory, turret: &mut TurretInventory, id: ItemId, defs: &ItemDefs) {
-    if !turret.has_room_for(id, defs) || !carried.remove_one(id) {
-        return;
-    }
-    turret.try_add(ItemStack::new(id, 1), defs);
 }
 
 impl Targets<'_, '_> {
@@ -101,23 +93,22 @@ impl Targets<'_, '_> {
 
     /// Fraction of the target's maximum that is still missing, or `None` when the job
     /// can no longer be done. Turret upkeep also needs the item in the player's
-    /// inventory (scrap, battery, ammo) and, for the last two, room in the turret.
+    /// inventory (scrap, battery, ammo).
     fn missing(&self, job: Job, actor: Entity) -> Option<f32> {
         match job {
             Job::Service(kind, entity) => {
-                let (_, _, health, battery, turret) = self.turrets.get(entity).ok()?;
+                let (_, _, health, battery, state) = self.turrets.get(entity).ok()?;
                 let (_, _, _, _, carried, ..) = self.players.get(actor).ok()?;
-                let defs = &self.defs;
                 match kind {
                     InteractKind::Repair => {
                         (carried.count(ItemId::MetalScrap) > 0).then(|| 1.0 - health.fraction())
                     }
                     InteractKind::Recharge => (carried.count(ItemId::Battery) > 0
-                        && turret.has_room_for(ItemId::Battery, defs))
-                    .then(|| battery_missing_fraction(battery, turret)),
+                        && battery.charge < battery.max)
+                        .then(|| 1.0 - battery.fraction()),
                     InteractKind::Reload => (carried.count(ItemId::Ammo) > 0
-                        && turret.has_room_for(ItemId::Ammo, defs))
-                    .then(|| ammo_missing_fraction(turret)),
+                        && state.ammo < TURRET_AMMO_MAX)
+                        .then(|| 1.0 - state.ammo as f32 / TURRET_AMMO_MAX as f32),
                     InteractKind::Heal => None,
                 }
             }
@@ -137,11 +128,12 @@ impl Targets<'_, '_> {
     }
 
     /// Carries out one finished step. `amount` is the fraction of the target's maximum
-    /// it is worth; battery and ammo move exactly one item per step instead.
+    /// it is worth; battery and ammo consume exactly one item per step instead.
     fn apply(&mut self, commands: &mut Commands, job: Job, actor: Entity, amount: f32) {
         match job {
             Job::Service(kind, entity) => {
-                let Ok((_, _, mut health, _, mut turret)) = self.turrets.get_mut(entity) else {
+                let Ok((_, _, mut health, mut battery, mut state)) = self.turrets.get_mut(entity)
+                else {
                     return;
                 };
                 let Ok((_, _, _, _, mut carried, ..)) = self.players.get_mut(actor) else {
@@ -155,10 +147,14 @@ impl Targets<'_, '_> {
                         }
                     }
                     InteractKind::Recharge => {
-                        deposit(&mut carried, &mut turret, ItemId::Battery, &self.defs);
+                        if carried.remove_one(ItemId::Battery) {
+                            battery.recharge(BATTERY_ITEM_CHARGE);
+                        }
                     }
                     InteractKind::Reload => {
-                        deposit(&mut carried, &mut turret, ItemId::Ammo, &self.defs);
+                        if carried.remove_one(ItemId::Ammo) {
+                            state.ammo = (state.ammo + ROUNDS_PER_AMMO).min(TURRET_AMMO_MAX);
+                        }
                     }
                     InteractKind::Heal => {}
                 }

@@ -14,8 +14,7 @@ use crate::session::{
 };
 use crate::spatial::SpatialGrid;
 use crate::states::{GameSet, GameState, Paused};
-use crate::turret::Turret;
-use crate::turret_inventory::{TurretInventory, spawn_loot};
+use crate::turret::{Turret, spawn_turret_scrap};
 
 const BLAST_EXPLOSION_RADIUS: f32 = 32.0;
 pub const BULLET_SPRITE_SIZE: Vec2 = Vec2::new(20.0, 3.5);
@@ -639,7 +638,6 @@ fn apply_damage(
         Option<&Player>,
         Option<&PlayerOwner>,
         Option<&Turret>,
-        Option<&TurretInventory>,
         Option<&Dead>,
     )>,
     mut killed: MessageWriter<EnemyKilled>,
@@ -649,17 +647,8 @@ fn apply_damage(
     debug: Option<Res<DebugFlags>>,
 ) {
     for message in damage_messages.read() {
-        let Ok((
-            mut health,
-            mut flash,
-            transform,
-            enemy,
-            player,
-            owner,
-            turret,
-            turret_inventory,
-            dead,
-        )) = healths.get_mut(message.target)
+        let Ok((mut health, mut flash, transform, enemy, player, owner, turret, dead)) =
+            healths.get_mut(message.target)
         else {
             continue;
         };
@@ -707,9 +696,7 @@ fn apply_damage(
             shake.add(0.15);
             fx.add(FxEvent::burst(position, color, 12, 190.0, 5.0));
             fx.add(FxEvent::shake(0.15));
-            if let Some(inventory) = turret_inventory {
-                spawn_loot(&mut commands, position, inventory);
-            }
+            spawn_turret_scrap(&mut commands, position);
             commands.entity(message.target).despawn();
         } else {
             commands.entity(message.target).despawn();

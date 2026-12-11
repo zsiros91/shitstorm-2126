@@ -5,8 +5,8 @@ use super::drag::{Release, drag_amount, resolve_release, wire};
 use super::ops::process_inventory_ops;
 use super::ui::{Layout, layout_for};
 use super::{
-    Inventory, InventoryNotice, SLOT_COUNT, Slot, SlotContent, TURRET_SLOT_BASE,
-    TURRET_WEAPON_INDEX, WEAPON_SLOT_BASE, content_at, slot_of,
+    Inventory, InventoryNotice, SLOT_COUNT, Slot, SlotContent, WEAPON_SLOT_BASE, content_at,
+    slot_of,
 };
 use crate::arena::Arena;
 use crate::collision::StaticColliders;
@@ -16,8 +16,6 @@ use crate::items::{
 use crate::player::{Aim, Player, PlayerOwner};
 use crate::rate_limit::ActionLimits;
 use crate::session::{PlayerAction, PlayerSlot, SlotAction};
-use crate::turret::Turret;
-use crate::turret_inventory::TurretInventory;
 use crate::weapon::{Weapon, WeaponItem, WeaponKind};
 
 fn stack(id: ItemId, count: u32) -> ItemStack {
@@ -534,195 +532,22 @@ fn swapping_the_weapon_slots_keeps_the_same_weapon_in_hand() {
 }
 
 #[test]
-fn slot_indices_decode_into_the_players_and_the_turrets_slots() {
+fn slot_indices_decode_into_the_players_grid_and_weapon_slots() {
     assert_eq!(slot_of(0), Some(Slot::Cell(0)));
     assert_eq!(slot_of(29), Some(Slot::Cell(29)));
     assert_eq!(slot_of(30), Some(Slot::Weapon(0)));
     assert_eq!(slot_of(31), Some(Slot::Weapon(1)));
-    assert_eq!(slot_of(TURRET_SLOT_BASE), Some(Slot::TurretCell(0)));
-    assert_eq!(slot_of(TURRET_SLOT_BASE + 11), Some(Slot::TurretCell(11)));
-    assert_eq!(slot_of(TURRET_WEAPON_INDEX), Some(Slot::TurretWeapon));
-    assert_eq!(slot_of(TURRET_WEAPON_INDEX + 1), None);
-    assert!(Slot::TurretCell(3).is_turret() && !Slot::Cell(3).is_turret());
-    assert!(Slot::Weapon(0).is_weapon() && Slot::TurretWeapon.is_weapon());
+    assert_eq!(slot_of(32), None);
+    assert!(Slot::Weapon(0).is_weapon() && !Slot::Cell(0).is_weapon());
 }
 
 #[test]
-fn a_slot_index_reads_the_open_turret_only_when_there_is_one() {
+fn a_slot_index_reads_the_players_inventory() {
     let player = inventory_with(&[(0, stack(ItemId::Medkit, 1))]);
-    let turret = TurretInventory::starting();
 
     assert_eq!(
-        content_at(&player, Some(&turret), TURRET_SLOT_BASE),
-        Some(SlotContent::Stack(stack(ItemId::Ammo, 8)))
-    );
-    assert_eq!(
-        content_at(&player, Some(&turret), TURRET_WEAPON_INDEX),
-        Some(SlotContent::Weapon(turret.weapon))
-    );
-    assert_eq!(content_at(&player, None, TURRET_SLOT_BASE), None);
-    assert_eq!(
-        content_at(&player, None, 0),
+        content_at(&player, 0),
         Some(SlotContent::Stack(stack(ItemId::Medkit, 1)))
     );
-}
-
-fn spawn_turret_at(app: &mut App, x: f32) -> Entity {
-    app.world_mut()
-        .spawn((
-            Turret::basic(),
-            TurretInventory::starting(),
-            Transform::from_xyz(x, 50.0, 0.0),
-        ))
-        .id()
-}
-
-#[test]
-fn the_host_moves_items_between_the_player_and_the_turret_in_reach() {
-    let (mut app, player) = ops_app();
-    let turret = spawn_turret_at(&mut app, 120.0);
-    app.world_mut().get_mut::<Inventory>(player).unwrap().slots[0] =
-        Some(stack(ItemId::Battery, 3));
-
-    send(
-        &mut app,
-        PlayerSlot::Host,
-        PlayerAction::MoveItem {
-            from: 0,
-            to: TURRET_SLOT_BASE as u8 + 4,
-            amount: 3,
-        },
-    );
-
-    let turret_inventory = app.world().get::<TurretInventory>(turret).unwrap();
-    assert_eq!(turret_inventory.slots[4], Some(stack(ItemId::Battery, 3)));
-    assert_eq!(app.world().get::<Inventory>(player).unwrap().slots[0], None);
-}
-
-#[test]
-fn a_turret_out_of_reach_ignores_the_request() {
-    let (mut app, player) = ops_app();
-    let turret = spawn_turret_at(&mut app, 100.0 + crate::interaction::INTERACT_RADIUS + 10.0);
-    app.world_mut().get_mut::<Inventory>(player).unwrap().slots[0] =
-        Some(stack(ItemId::Battery, 3));
-
-    send(
-        &mut app,
-        PlayerSlot::Host,
-        PlayerAction::MoveItem {
-            from: 0,
-            to: TURRET_SLOT_BASE as u8 + 4,
-            amount: 3,
-        },
-    );
-
-    assert_eq!(
-        app.world().get::<TurretInventory>(turret).unwrap(),
-        &TurretInventory::starting()
-    );
-    assert!(app.world().get::<Inventory>(player).unwrap().slots[0].is_some());
-}
-
-#[test]
-fn swapping_in_a_weapon_arms_the_player_with_the_turrets_gun() {
-    let (mut app, player) = ops_app();
-    let turret = spawn_turret_at(&mut app, 120.0);
-    app.world_mut()
-        .get_mut::<TurretInventory>(turret)
-        .unwrap()
-        .weapon = WeaponItem::full(WeaponKind::RifleAutoAa12);
-
-    // A kézben lévő G36-ot a turret AA-12-esére cseréljük.
-    send(
-        &mut app,
-        PlayerSlot::Host,
-        PlayerAction::MoveItem {
-            from: WEAPON_SLOT_BASE as u8,
-            to: TURRET_WEAPON_INDEX as u8,
-            amount: 1,
-        },
-    );
-
-    assert_eq!(
-        app.world()
-            .get::<TurretInventory>(turret)
-            .unwrap()
-            .weapon
-            .kind,
-        WeaponKind::RifleAutoG36
-    );
-    assert_eq!(
-        app.world().get::<Inventory>(player).unwrap().weapons[0].map(|item| item.kind),
-        Some(WeaponKind::RifleAutoAa12)
-    );
-    assert_eq!(
-        app.world().get::<Weapon>(player).unwrap().kind,
-        WeaponKind::RifleAutoAa12,
-        "a kézben lévő fegyver azonnal az új"
-    );
-}
-
-#[test]
-fn items_dropped_from_the_turret_land_on_the_ground_but_its_gun_is_locked() {
-    let (mut app, _) = ops_app();
-    let turret = spawn_turret_at(&mut app, 120.0);
-
-    send(
-        &mut app,
-        PlayerSlot::Host,
-        PlayerAction::DropItem {
-            slot: TURRET_SLOT_BASE as u8,
-            amount: 3,
-        },
-    );
-    send(
-        &mut app,
-        PlayerSlot::Host,
-        PlayerAction::DropItem {
-            slot: TURRET_WEAPON_INDEX as u8,
-            amount: 1,
-        },
-    );
-
-    let turret_inventory = app.world().get::<TurretInventory>(turret).unwrap();
-    assert_eq!(turret_inventory.slots[0], Some(stack(ItemId::Ammo, 5)));
-    assert_eq!(turret_inventory.weapon, TurretInventory::starting().weapon);
-    let items = ground_items(&mut app);
-    assert_eq!(items.len(), 1);
-    assert_eq!(items[0].1, stack(ItemId::Ammo, 3));
-    assert!(ground_weapons(&mut app).is_empty());
-}
-#[test]
-fn dragging_between_the_two_panels_follows_the_same_rules() {
-    let turret_cell = TURRET_SLOT_BASE + 3;
-
-    assert_eq!(
-        resolve_release(4, Some(turret_cell), true),
-        Release::Move { to: turret_cell }
-    );
-    assert_eq!(
-        resolve_release(turret_cell, Some(4), true),
-        Release::Move { to: 4 }
-    );
-    assert_eq!(
-        resolve_release(WEAPON_SLOT_BASE, Some(TURRET_WEAPON_INDEX), true),
-        Release::Move {
-            to: TURRET_WEAPON_INDEX
-        }
-    );
-    assert_eq!(
-        resolve_release(WEAPON_SLOT_BASE, Some(turret_cell), true),
-        Release::Cancel,
-        "fegyver nem kerül rácsba"
-    );
-    assert_eq!(
-        resolve_release(turret_cell, None, false),
-        Release::Drop,
-        "a turret tárgya a földre dobható"
-    );
-    assert_eq!(
-        resolve_release(TURRET_WEAPON_INDEX, None, false),
-        Release::Cancel,
-        "a turret fegyvere zárolt"
-    );
+    assert_eq!(content_at(&player, SLOT_COUNT), None);
 }

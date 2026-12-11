@@ -7,11 +7,10 @@
 use bevy::prelude::*;
 use bevy_replicon::prelude::ToClients;
 
-use super::{Inventory, InventoryNotice, Slot, notify, slot_of, weapon_slot};
+use super::{Inventory, InventoryNotice, SLOT_COUNT, notify, weapon_slot};
 use crate::arena::Arena;
 use crate::collision::{Collider, StaticColliders};
 use crate::combat::Dead;
-use crate::interaction::{INTERACT_RADIUS, nearest_within};
 use crate::items::{
     Dropped, GroundItem, ItemDefs, ItemStack, MAX_DROPPED_ITEMS, blocked_by_statics, drop_position,
     merge_target, oldest_dropped_to_evict, spawn_dropped_item, spawn_ground_weapon,
@@ -19,35 +18,7 @@ use crate::items::{
 use crate::player::{Aim, Player, PlayerOwner};
 use crate::rate_limit::ActionLimits;
 use crate::session::{PlayerAction, SlotAction};
-use crate::turret::Turret;
-use crate::turret_inventory::{TurretInventory, move_item};
 use crate::weapon::{Weapon, change_loadout};
-
-type TurretQuery<'w, 's> = Query<
-    'w,
-    's,
-    (Entity, &'static Transform, &'static mut TurretInventory),
-    (With<Turret>, Without<Player>),
->;
-
-/// A játékoshoz legközelebbi turret inventoryja, a szokásos elérésen belül. A kliens
-/// panelje ugyanezt a turretet nyitja meg, így a host és a vendég mindig ugyanarról beszél.
-fn nearest_turret<'a>(
-    origin: Vec2,
-    turrets: &'a mut TurretQuery,
-) -> Option<Mut<'a, TurretInventory>> {
-    let entity = nearest_within(
-        origin,
-        INTERACT_RADIUS,
-        turrets
-            .iter()
-            .map(|(entity, transform, _)| (entity, transform.translation.xy())),
-    )?;
-    turrets
-        .get_mut(entity)
-        .ok()
-        .map(|(_, _, inventory)| inventory)
-}
 
 /// Mennyi fér még a földi stackbe, és mennyi marad az eldobott darabokból.
 fn merge_into(ground: &mut GroundItem, dropped: ItemStack, max_stack: u32) -> Option<ItemStack> {
@@ -70,7 +41,6 @@ pub(crate) fn process_inventory_ops(
         (&Transform, &PlayerOwner, &Aim, &mut Inventory, &mut Weapon),
         (With<Player>, Without<Dead>),
     >,
-    mut turrets: TurretQuery,
     mut ground: Query<(Entity, &Transform, &mut GroundItem, Option<&Dropped>), Without<Player>>,
     mut local_notice: MessageWriter<InventoryNotice>,
     mut guest_notice: MessageWriter<ToClients<InventoryNotice>>,
@@ -94,29 +64,10 @@ pub(crate) fn process_inventory_ops(
         match request.action {
             PlayerAction::MoveItem { from, to, amount } => {
                 let (from, to, amount) = (usize::from(from), usize::from(to), u32::from(amount));
-                let touches_turret = [from, to]
-                    .into_iter()
-                    .any(|index| slot_of(index).is_some_and(Slot::is_turret));
                 // Ha nem változik semmi, ne jelöljük módosítottnak (felesleges replikáció).
                 let mut next = inventory.clone();
-                if !touches_turret {
-                    if next.move_stack(from, to, amount, &defs) {
-                        *inventory = next;
-                    }
-                    continue;
-                }
-
-                let Some(mut turret) = nearest_turret(origin, &mut turrets) else {
-                    continue;
-                };
-                let mut next_turret = turret.clone();
-                // A fegyvercsere a kézben lévő fegyvert is érintheti.
-                let moved = change_loadout(&mut next, &mut weapon, |inventory| {
-                    move_item(inventory, &mut next_turret, from, to, amount, &defs)
-                });
-                if moved {
+                if next.move_stack(from, to, amount, &defs) {
                     *inventory = next;
-                    *turret = next_turret;
                 }
             }
             PlayerAction::DropItem { slot, .. } if weapon_slot(slot.into()).is_some() => {
@@ -149,30 +100,14 @@ pub(crate) fn process_inventory_ops(
                 spawn_ground_weapon(&mut commands, dropped, position);
             }
             PlayerAction::DropItem { slot, amount } => {
-                // A turret fegyvere zárolt: csak cserélhető, a földre nem dobható.
-                let stack = match slot_of(slot.into()) {
-                    Some(Slot::Cell(cell)) => {
-                        if inventory.slots[cell].is_none()
-                            || !limits.player(request.slot).drops.try_take()
-                        {
-                            continue;
-                        }
-                        inventory.take(cell, amount.into())
-                    }
-                    Some(Slot::TurretCell(cell)) => {
-                        let Some(mut turret) = nearest_turret(origin, &mut turrets) else {
-                            continue;
-                        };
-                        if turret.slots[cell].is_none()
-                            || !limits.player(request.slot).drops.try_take()
-                        {
-                            continue;
-                        }
-                        turret.take(cell, amount.into())
-                    }
-                    _ => None,
-                };
-                let Some(stack) = stack else {
+                let cell = usize::from(slot);
+                if cell >= SLOT_COUNT
+                    || inventory.slots[cell].is_none()
+                    || !limits.player(request.slot).drops.try_take()
+                {
+                    continue;
+                }
+                let Some(stack) = inventory.take(cell, amount.into()) else {
                     continue;
                 };
                 let position = drop_position(origin, aim.angle, arena.half, |point| {

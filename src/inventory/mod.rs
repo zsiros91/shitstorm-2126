@@ -11,7 +11,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::items::{ItemDefs, ItemId, ItemStack, add_to_slots, count_in, remove_one};
 use crate::session::PlayerSlot;
-use crate::turret_inventory::TurretInventory;
 use crate::weapon::WeaponItem;
 
 // Az integrációs tesztek (net) a host-oldali rendszert közvetlenül futtatják.
@@ -25,50 +24,27 @@ pub(crate) const SLOT_COUNT: usize = COLS * ROWS;
 /// eldobás ugyanazzal a `MoveItem` / `DropItem` üzenettel működik, mint a tárgyaknál.
 pub(crate) const WEAPON_SLOTS: usize = 2;
 pub(crate) const WEAPON_SLOT_BASE: usize = SLOT_COUNT;
-/// A turret inventoryja: 4x3 rács (32..=43) és egy fegyverslot (44). Ugyanabban az
-/// indextérben él, mint a játékosé, így a húzás a két panel között is egy `MoveItem`.
-pub(crate) const TURRET_COLS: usize = 4;
-pub(crate) const TURRET_ROWS: usize = 3;
-pub(crate) const TURRET_GRID_SLOTS: usize = TURRET_COLS * TURRET_ROWS;
-pub(crate) const TURRET_SLOT_BASE: usize = WEAPON_SLOT_BASE + WEAPON_SLOTS;
-pub(crate) const TURRET_WEAPON_INDEX: usize = TURRET_SLOT_BASE + TURRET_GRID_SLOTS;
 
-/// Egy slot-index jelentése. A turret slotjai a megnyitott (host oldalon: a legközelebbi)
-/// turretre vonatkoznak.
+/// Egy slot-index jelentése.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Slot {
     /// A játékos rácsa.
     Cell(usize),
     /// A játékos fegyverslotja (0 vagy 1).
     Weapon(usize),
-    /// A turret rácsa.
-    TurretCell(usize),
-    /// A turret fegyverslotja.
-    TurretWeapon,
 }
 
 pub(crate) fn slot_of(index: usize) -> Option<Slot> {
     if index < SLOT_COUNT {
         Some(Slot::Cell(index))
-    } else if let Some(slot) = weapon_slot(index) {
-        Some(Slot::Weapon(slot))
-    } else if let Some(cell) = index
-        .checked_sub(TURRET_SLOT_BASE)
-        .filter(|cell| *cell < TURRET_GRID_SLOTS)
-    {
-        Some(Slot::TurretCell(cell))
     } else {
-        (index == TURRET_WEAPON_INDEX).then_some(Slot::TurretWeapon)
+        weapon_slot(index).map(Slot::Weapon)
     }
 }
 
 impl Slot {
     pub(crate) fn is_weapon(self) -> bool {
-        matches!(self, Self::Weapon(_) | Self::TurretWeapon)
-    }
-
-    pub(crate) fn is_turret(self) -> bool {
-        matches!(self, Self::TurretCell(_) | Self::TurretWeapon)
+        matches!(self, Self::Weapon(_))
     }
 }
 
@@ -86,22 +62,12 @@ pub(crate) enum SlotContent {
     Weapon(WeaponItem),
 }
 
-/// Egy slot tartalma a játékos vagy a megnyitott turret inventoryjában.
-pub(crate) fn content_at(
-    inventory: &Inventory,
-    turret: Option<&TurretInventory>,
-    index: usize,
-) -> Option<SlotContent> {
+/// Egy slot tartalma a játékos inventoryjában.
+pub(crate) fn content_at(inventory: &Inventory, index: usize) -> Option<SlotContent> {
     match slot_of(index)? {
         Slot::Cell(_) | Slot::Weapon(_) => inventory.content(index),
-        Slot::TurretCell(cell) => turret?.slots[cell].map(SlotContent::Stack),
-        Slot::TurretWeapon => turret.map(|turret| SlotContent::Weapon(turret.weapon)),
     }
 }
-
-/// Melyik turret panelje van nyitva a helyi játékosnál (a kliens oldali entity).
-#[derive(Resource, Default, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct TurretPanel(pub Option<Entity>);
 
 /// A játékos tárgyai és fegyverei. Replikált, így a vendég is látja a sajátját.
 #[derive(Component, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -355,7 +321,6 @@ pub struct InventoryPlugin;
 impl Plugin for InventoryPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<InventoryOpen>()
-            .init_resource::<TurretPanel>()
             .add_message::<InventoryNotice>();
         ui::add_systems(app);
         drag::add_systems(app);

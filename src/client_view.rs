@@ -242,7 +242,7 @@ fn attach_turret_views(
     turrets: Query<(Entity, &TurretState, &Transform), Without<Sprite>>,
 ) {
     for (entity, _, transform) in &turrets {
-        spawn_turret_bars(&mut commands, &assets, entity, transform.translation.xy());
+        spawn_turret_bars(&mut commands, entity, transform.translation.xy());
         commands
             .entity(entity)
             .insert((

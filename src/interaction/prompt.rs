@@ -7,12 +7,11 @@ use crate::assets::GameAssets;
 use crate::camera::OffscreenRenderCamera;
 use crate::combat::{Dead, Health};
 use crate::inventory::Inventory;
-use crate::items::{ItemDefs, ItemId};
+use crate::items::ItemId;
 use crate::player::{Player, PlayerOwner};
 use crate::session::SessionState;
 use crate::states::{GameSet, GameState};
-use crate::turret::Battery;
-use crate::turret_inventory::{TurretInventory, ammo_missing_fraction, battery_missing_fraction};
+use crate::turret::{Battery, TURRET_AMMO_MAX, TurretState};
 use crate::ui_theme::{place_world_prompt, world_prompt_root, world_prompt_text};
 
 /// How far below the target's centre the prompt sits, in world units.
@@ -44,14 +43,13 @@ fn spawn_prompt(mut commands: Commands, assets: Res<GameAssets>) {
         .with_child((world_prompt_text(&assets), PromptText));
 }
 
-/// Prompt for a turret: the keys that would do something now, what is missing from the
-/// player's inventory for the others, and the inventory key.
+/// Prompt for a turret: the keys that would do something now and what is missing from
+/// the player's inventory for the others.
 pub(super) fn turret_prompt(
     health: &Health,
     battery: &Battery,
-    turret: &TurretInventory,
+    state: &TurretState,
     carried: &Inventory,
-    defs: &ItemDefs,
 ) -> String {
     let mut available = Vec::new();
     let mut lacking = Vec::new();
@@ -67,14 +65,13 @@ pub(super) fn turret_prompt(
     };
     check(!health.is_full(), ItemId::MetalScrap, "[E] REPAIR", "SCRAP");
     check(
-        battery_missing_fraction(battery, turret) > 0.0
-            && turret.has_room_for(ItemId::Battery, defs),
+        battery.charge < battery.max,
         ItemId::Battery,
         "[B] BATTERY",
         "BATTERY",
     );
     check(
-        ammo_missing_fraction(turret) > 0.0 && turret.has_room_for(ItemId::Ammo, defs),
+        state.ammo < TURRET_AMMO_MAX,
         ItemId::Ammo,
         "[C] AMMO",
         "AMMO",
@@ -87,7 +84,6 @@ pub(super) fn turret_prompt(
     if !lacking.is_empty() {
         lines.push(format!("NEED {}", lacking.join(" / ")));
     }
-    lines.push("[Y] INVENTORY".to_string());
     lines.join("\n")
 }
 
@@ -103,10 +99,9 @@ pub(super) fn partner_prompt(down: bool) -> String {
 fn update_prompt(
     focus: Res<InteractionFocus>,
     session: Res<SessionState>,
-    defs: Res<ItemDefs>,
     camera: Single<(&Camera, &GlobalTransform), Without<OffscreenRenderCamera>>,
     positions: Query<&GlobalTransform>,
-    turrets: Query<(&Health, &Battery, &TurretInventory)>,
+    turrets: Query<(&Health, &Battery, &TurretState)>,
     partners: Query<(&Health, Has<Dead>), With<Player>>,
     carriers: Query<(&PlayerOwner, &Inventory), With<Player>>,
     mut prompt: Single<(&mut Node, &mut Visibility), With<Prompt>>,
@@ -119,8 +114,8 @@ fn update_prompt(
         .map(|(_, inventory)| inventory);
     let target = focus.0.and_then(|entity| {
         let world = positions.get(entity).ok()?.translation();
-        let label = if let Ok((health, battery, turret)) = turrets.get(entity) {
-            turret_prompt(health, battery, turret, carried?, &defs)
+        let label = if let Ok((health, battery, state)) = turrets.get(entity) {
+            turret_prompt(health, battery, state, carried?)
         } else {
             let (_, down) = partners.get(entity).ok()?;
             partner_prompt(down)

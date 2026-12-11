@@ -30,7 +30,6 @@ mod session;
 mod spatial;
 mod states;
 mod turret;
-mod turret_inventory;
 mod ui;
 mod ui_theme;
 mod weapon;
