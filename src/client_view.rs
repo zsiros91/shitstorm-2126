@@ -18,7 +18,7 @@ use crate::player::{
 use crate::session::{SessionRole, SessionState};
 use crate::states::{GameState, gameplay_active};
 use crate::turret::{TURRET_HEAD_SIZE, TURRET_SIZE, TurretHead, TurretState, spawn_turret_bars};
-use crate::weapon::{WeaponKind, WeaponState};
+use crate::weapon::WeaponState;
 
 #[derive(Component)]
 struct ClientEnemyView {
@@ -76,7 +76,7 @@ fn attach_player_views(
     >,
 ) {
     for (entity, weapon, owner, transform) in &players {
-        let gun_image = gun_image(&assets, weapon.kind);
+        let gun_image = weapon.kind.image(&assets);
         if owner.0 == session.local_slot {
             commands.entity(entity).insert((
                 PredictedLocal,
@@ -121,14 +121,6 @@ fn attach_player_views(
                     PlayerGun,
                 ));
             });
-    }
-}
-
-fn gun_image(assets: &GameAssets, kind: WeaponKind) -> Handle<Image> {
-    match kind {
-        WeaponKind::RifleAutoG36 => assets.rifle_auto_g36.clone(),
-        WeaponKind::RifleAutoAa12 => assets.rifle_auto_aa12.clone(),
-        WeaponKind::SmgKrissVector => assets.smg_kriss_vector.clone(),
     }
 }
 
@@ -250,7 +242,7 @@ fn attach_turret_views(
     turrets: Query<(Entity, &TurretState, &Transform), Without<Sprite>>,
 ) {
     for (entity, _, transform) in &turrets {
-        spawn_turret_bars(&mut commands, entity, transform.translation.xy());
+        spawn_turret_bars(&mut commands, &assets, entity, transform.translation.xy());
         commands
             .entity(entity)
             .insert((

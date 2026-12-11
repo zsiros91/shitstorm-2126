@@ -18,6 +18,9 @@ use crate::enemy::{Enemy, EnemyVisual};
 use crate::fx::{FxEvent, FxInbox, FxOutbox};
 use crate::gameplay::{ActiveGameMode, MatchStats, ObjectiveStatus};
 use crate::interaction::{InteractIntent, InteractProgress};
+use crate::inventory::Inventory;
+use crate::inventory::InventoryNotice;
+use crate::items::{GroundItem, GroundWeapon};
 use crate::player::{
     Aim, InputQueue, MoveIntent, Player, PlayerOwner, QueuedInput, Stamina, WalkAnim,
 };
@@ -27,6 +30,7 @@ use crate::session::{
 };
 use crate::states::{GameSet, GameState};
 use crate::turret::{Battery, Turret, TurretState};
+use crate::turret_inventory::TurretInventory;
 use crate::weapon::WeaponState;
 
 mod client;
@@ -75,6 +79,10 @@ impl Plugin for NetPlugin {
             .replicate::<ProjectileVisual>()
             .replicate::<TurretState>()
             .replicate::<Battery>()
+            .replicate::<TurretInventory>()
+            .replicate::<Inventory>()
+            .replicate::<GroundItem>()
+            .replicate::<GroundWeapon>()
             .replicate::<InteractProgress>()
             .replicate::<InputAck>()
             .register_marker::<PredictedLocal>()
@@ -102,6 +110,7 @@ impl Plugin for NetPlugin {
             .add_server_message::<MatchEnded>(Channel::Ordered)
             .add_server_message::<ObjectiveUpdate>(Channel::Ordered)
             .add_server_message::<MatchStatsUpdate>(Channel::Ordered)
+            .add_server_message::<InventoryNotice>(Channel::Ordered)
             .add_server_message::<FxEvent>(Channel::Unordered)
             .init_resource::<ClientTracking>()
             .init_resource::<ClientInputWatchdog>()
@@ -132,7 +141,14 @@ impl Plugin for NetPlugin {
             )
             .add_systems(
                 Update,
-                (mark_players, mark_enemies, mark_projectiles, mark_turrets).run_if(is_host),
+                (
+                    mark_players,
+                    mark_enemies,
+                    mark_projectiles,
+                    mark_turrets,
+                    mark_ground_items,
+                )
+                    .run_if(is_host),
             );
         client::add_systems(app);
     }
@@ -146,19 +162,21 @@ fn ensure_transport(
     server: Option<Res<RenetServer>>,
     client: Option<Res<RenetClient>>,
 ) {
-    if session.is_host() && session.phase == SessionPhase::Hosting && server.is_none() {
-        if let (Some(endpoint), Some(invite_key)) = (session.endpoint, session.invite_key.clone()) {
-            match create_server(&channels, endpoint, invite_key) {
-                Ok((server, transport)) => {
-                    commands.insert_resource(server);
-                    commands.insert_resource(transport);
-                    info!("hosting on {}", endpoint_label(&session));
-                }
-                Err(error) => {
-                    error!("could not host: {error}");
-                    session.phase = SessionPhase::Failed;
-                    session.notice = "COULD NOT HOST".to_string();
-                }
+    if session.is_host()
+        && session.phase == SessionPhase::Hosting
+        && server.is_none()
+        && let (Some(endpoint), Some(invite_key)) = (session.endpoint, session.invite_key.clone())
+    {
+        match create_server(&channels, endpoint, invite_key) {
+            Ok((server, transport)) => {
+                commands.insert_resource(server);
+                commands.insert_resource(transport);
+                info!("hosting on {}", endpoint_label(&session));
+            }
+            Err(error) => {
+                error!("could not host: {error}");
+                session.phase = SessionPhase::Failed;
+                session.notice = "COULD NOT HOST".to_string();
             }
         }
     }
@@ -795,6 +813,21 @@ fn mark_projectiles(
         commands
             .entity(entity)
             .insert((Replicated, ProjectileLaunch::new(transform, velocity.0)));
+    }
+}
+
+fn mark_ground_items(
+    mut commands: Commands,
+    items: Query<
+        Entity,
+        (
+            Or<(Added<GroundItem>, Added<GroundWeapon>)>,
+            Without<Replicated>,
+        ),
+    >,
+) {
+    for entity in &items {
+        commands.entity(entity).insert(Replicated);
     }
 }
 

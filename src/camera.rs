@@ -5,6 +5,7 @@ use bevy::window::PrimaryWindow;
 use crate::arena::{Arena, Z_DARK};
 use crate::combat::Dead;
 use crate::fx::ScreenShake;
+use crate::inventory::InventoryOpen;
 use crate::player::{Player, PlayerOwner};
 use crate::session::SessionState;
 use crate::states::{GameSet, gameplay_active};
@@ -135,6 +136,21 @@ fn sync_overlay(
     }
 }
 
+/// Where the camera wants to look: the player, leaning toward the mouse. With the
+/// inventory open (or no cursor) the view stays centred on the player.
+fn look_ahead_focus(player: Vec2, cursor_world: Option<Vec2>, inventory_open: bool) -> Vec2 {
+    let Some(cursor) = cursor_world.filter(|_| !inventory_open) else {
+        return player;
+    };
+    let toward = cursor - player;
+    let reach = toward.length();
+    if reach > 1.0 {
+        player + toward / reach * LOOK_AHEAD.min(reach)
+    } else {
+        player
+    }
+}
+
 fn camera_follow(
     time: Res<Time>,
     arena: Res<Arena>,
@@ -145,6 +161,7 @@ fn camera_follow(
     >,
     players: Query<(&Transform, &PlayerOwner), (With<Player>, Without<Dead>, Without<Camera2d>)>,
     session: Res<SessionState>,
+    inventory_open: Res<InventoryOpen>,
     mut rig: Query<&mut CameraRig, (With<Camera2d>, Without<OffscreenRenderCamera>)>,
 ) {
     let player_transform = players
@@ -159,19 +176,17 @@ fn camera_follow(
         return;
     };
 
-    // lean toward the mouse so the crosshair side stays visible
-    let mut focus = player_transform.translation.xy();
+    // lean toward the mouse so the crosshair side stays visible; while the inventory is
+    // open the cursor works the panel, so the view stays centred on the player instead
     let (cam, cam_transform, projection) = *camera;
-    if let Some(cursor) = window.cursor_position() {
-        if let Ok(point) = cam.viewport_to_world_2d(cam_transform, cursor) {
-            let toward = point - focus;
-            let reach = toward.length();
-            if reach > 1.0 {
-                focus += toward / reach * LOOK_AHEAD.min(reach);
-            }
-        }
-    }
-
+    let cursor_world = window
+        .cursor_position()
+        .and_then(|cursor| cam.viewport_to_world_2d(cam_transform, cursor).ok());
+    let focus = look_ahead_focus(
+        player_transform.translation.xy(),
+        cursor_world,
+        inventory_open.0,
+    );
     let half_view = viewport_size(&window, projection_scale(projection)) * 0.5;
     let limit = (arena.half - half_view).max(Vec2::ZERO);
     let target = focus.clamp(-limit, limit);

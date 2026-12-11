@@ -129,7 +129,6 @@ pub fn flash_growing_bars(time: Res<Time>, mut bars: Query<(&mut BarFlash, &mut 
     }
 }
 
-#[allow(clippy::type_complexity)]
 fn update_health_bars(
     mut commands: Commands,
     owners: Query<(&Transform, &Health, Option<&Visibility>), Without<HealthBar>>,

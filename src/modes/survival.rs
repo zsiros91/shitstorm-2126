@@ -365,7 +365,6 @@ fn publish_survival_status(
     published_key.0 = Some(key);
 }
 
-#[allow(clippy::too_many_arguments)]
 fn update_survival_waves(
     time: Res<Time>,
     mut commands: Commands,

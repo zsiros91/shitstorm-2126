@@ -1,5 +1,6 @@
 use std::collections::VecDeque;
 
+use bevy::input::mouse::MouseWheel;
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 use serde::{Deserialize, Serialize};
@@ -12,13 +13,17 @@ use crate::combat::{Dead, Health, HitFlash, Hurtbox};
 use crate::fx::{FxEvent, FxOutbox, spawn_dust};
 use crate::healthbar::spawn_partner_health_bar;
 use crate::interaction::InteractIntent;
+use crate::inventory::{Inventory, InventoryOpen};
 use crate::net::DisconnectedPlayer;
 use crate::session::{
     InputAck, PlayerAction, PlayerSlot, SessionRole, SessionState, SlotAction, authority_active,
 };
 use crate::states::{GameSet, GameState, InputCaptureBlocked, gameplay_active};
 use crate::ui::cursor_over_hud;
-use crate::weapon::{Weapon, WeaponKind, WeaponState};
+use crate::weapon::{Weapon, WeaponItem, WeaponKind, WeaponState};
+
+/// Every player starts a match with these, the first one in hand.
+const STARTING_WEAPONS: [WeaponKind; 2] = [WeaponKind::RifleAutoG36, WeaponKind::SmgKrissVector];
 
 const PLAYER_BODY_RADIUS: f32 = 5.0;
 /// Area around a moving player searched for static colliders. A single step covers at
@@ -47,7 +52,7 @@ const ROW_HURT: usize = 3;
 const ROW_DEAD: usize = 4;
 
 #[derive(Component, Serialize, Deserialize)]
-#[require(InteractIntent)]
+#[require(InteractIntent, Inventory)]
 pub struct Player;
 
 /// Which co-op slot controls this player.
@@ -268,7 +273,12 @@ fn spawn_player(
     local_slot: PlayerSlot,
 ) {
     let position = PLAYER_SPAWNS[slot as usize];
-    let weapon = Weapon::rifle_auto_g36();
+    let loadout =
+        Inventory::with_weapons(STARTING_WEAPONS.map(|kind| Some(WeaponItem::full(kind))));
+    let Some(in_hand) = loadout.active() else {
+        return;
+    };
+    let weapon = Weapon::equipped(in_hand);
     let weapon_state = WeaponState::from_weapon(&weapon);
     let entity = commands
         .spawn((
@@ -300,7 +310,7 @@ fn spawn_player(
             weapon,
             DespawnOnExit(GameState::Playing),
         ))
-        .insert((weapon_state, PlayerHurt::default()))
+        .insert((weapon_state, PlayerHurt::default(), loadout))
         .id();
     commands.entity(entity).with_children(|parent| {
         parent.spawn((
@@ -313,7 +323,7 @@ fn spawn_player(
             Transform::from_xyz(2.0, -PLAYER_SIZE.y * 0.5 + 2.0, -1.4),
         ));
         parent.spawn((
-            Sprite::from_image(assets.rifle_auto_g36.clone()),
+            Sprite::from_image(in_hand.kind.image(assets)),
             Transform::from_xyz(7.0, 0.0, 0.2),
             PlayerGun,
         ));
@@ -325,18 +335,33 @@ fn spawn_player(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn capture_player_input(
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
+    mut wheel: MessageReader<MouseWheel>,
     window: Single<&Window, With<PrimaryWindow>>,
     camera: Single<(&Camera, &GlobalTransform), Without<OffscreenRenderCamera>>,
     session: Res<SessionState>,
     blocked: Res<InputCaptureBlocked>,
+    inventory_open: Res<InventoryOpen>,
     mut players: Query<(&Transform, &PlayerOwner, &mut MoveIntent, &mut Aim), Without<Dead>>,
     read_players: Query<(&Transform, &PlayerOwner), Without<Dead>>,
+    inventories: Query<(&PlayerOwner, &Inventory)>,
     mut slot_actions: MessageWriter<SlotAction>,
 ) {
+    // Görgő: a másik fegyverre vált. Ctrl-lal a kamera zoomol, nyitott panelnél nem vált.
+    let scrolled = wheel.read().any(|event| event.y != 0.0);
+    let zoom_modifier = keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::ControlRight);
+    let wheel_switch = (scrolled && !zoom_modifier && !inventory_open.0)
+        .then(|| {
+            inventories
+                .iter()
+                .find(|(owner, _)| owner.0 == session.local_slot)
+                .and_then(|(_, inventory)| other_weapon_number(inventory))
+        })
+        .flatten()
+        .map(PlayerAction::SwitchWeapon);
+
     let mut dir = Vec2::ZERO;
     if keys.pressed(KeyCode::KeyW) || keys.pressed(KeyCode::ArrowUp) {
         dir.y += 1.0;
@@ -353,6 +378,10 @@ pub(crate) fn capture_player_input(
     let mut movement = dir.normalize_or_zero();
     let mut sprint = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
     let mut fire = mouse.pressed(MouseButton::Left) && !cursor_over_hud(&window);
+    // Nyitott inventorynál a kurzor a panelt kezeli: nincs lövés és nincs célzás.
+    if inventory_open.0 {
+        fire = false;
+    }
 
     let (camera, camera_transform) = *camera;
     let mut aim_angle = None;
@@ -379,6 +408,7 @@ pub(crate) fn capture_player_input(
     }
 
     if let (Some(local_position), Some(cursor)) = (local_transform, window.cursor_position())
+        && !inventory_open.0
         && let Ok(point) = camera.viewport_to_world_2d(camera_transform, cursor)
     {
         let delta = point - local_position;
@@ -406,7 +436,7 @@ pub(crate) fn capture_player_input(
     }
 
     if !blocked.0 {
-        for action in read_actions(&keys) {
+        for action in read_actions(&keys).chain(wheel_switch) {
             slot_actions.write(SlotAction {
                 slot: session.local_slot,
                 action,
@@ -415,13 +445,17 @@ pub(crate) fn capture_player_input(
     }
 }
 
+/// The 1-based number of the weapon slot that is not in hand, if it holds a weapon.
+fn other_weapon_number(inventory: &Inventory) -> Option<u8> {
+    let other = 1 - usize::from(inventory.active_weapon.min(1));
+    inventory.weapons[other].map(|_| other as u8 + 1)
+}
+
 fn read_actions(keys: &ButtonInput<KeyCode>) -> impl Iterator<Item = PlayerAction> + '_ {
     let switch = if keys.just_pressed(KeyCode::Digit1) {
         Some(PlayerAction::SwitchWeapon(1))
     } else if keys.just_pressed(KeyCode::Digit2) {
         Some(PlayerAction::SwitchWeapon(2))
-    } else if keys.just_pressed(KeyCode::Digit3) {
-        Some(PlayerAction::SwitchWeapon(3))
     } else {
         None
     };
@@ -637,7 +671,6 @@ fn update_player_hurt(
     }
 }
 
-#[allow(clippy::type_complexity)]
 pub(crate) fn player_aim_visual(
     assets: Res<GameAssets>,
     mut players: Query<
@@ -669,11 +702,7 @@ pub(crate) fn player_aim_visual(
                 continue;
             };
             gun_visibility.set_if_neq(Visibility::Inherited);
-            gun_sprite.image = match weapon.kind {
-                WeaponKind::RifleAutoG36 => assets.rifle_auto_g36.clone(),
-                WeaponKind::RifleAutoAa12 => assets.rifle_auto_aa12.clone(),
-                WeaponKind::SmgKrissVector => assets.smg_kriss_vector.clone(),
-            };
+            gun_sprite.image = weapon.kind.image(&assets);
             gun_sprite.flip_x = false;
             gun_sprite.flip_y = looking_left;
             gun.translation.x = (aim.angle.cos() * 7.0).round();
@@ -686,7 +715,6 @@ pub(crate) fn player_aim_visual(
 
 /// Fallen players stay where they died, shown in the dead pose without a gun.
 /// A guest who left the match has no body to show.
-#[allow(clippy::type_complexity)]
 fn dead_player_visual(
     mut players: Query<
         (

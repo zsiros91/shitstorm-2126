@@ -2,6 +2,7 @@ use bevy::prelude::*;
 use bevy::sprite::{BorderRect, TextureSlicer};
 
 use crate::assets::GameAssets;
+use crate::states::GameState;
 
 pub(crate) const MENU_BACKDROP: Color = Color::srgba(0.012, 0.016, 0.02, 0.98);
 pub(crate) const PANEL_BORDER: Color = Color::srgba(0.84, 0.69, 0.36, 0.7);
@@ -31,6 +32,69 @@ pub(crate) fn ui_font(assets: &GameAssets, size: f32, bold: bool) -> TextFont {
     } else {
         assets.font.clone()
     })
+}
+
+/// A világ egy pontja alatt lebegő feliratok (turret, tárgyfelvétel) közös kinézete.
+pub(crate) const WORLD_PROMPT_WIDTH: f32 = 320.0;
+
+/// A prompt konténere: a középre igazított, kezdetben rejtett sáv.
+pub(crate) fn world_prompt_root() -> impl Bundle {
+    (
+        Node {
+            position_type: PositionType::Absolute,
+            width: Val::Px(WORLD_PROMPT_WIDTH),
+            justify_content: JustifyContent::Center,
+            ..default()
+        },
+        Visibility::Hidden,
+        DespawnOnExit(GameState::Playing),
+    )
+}
+
+/// A prompt szövege: ugyanaz a betűtípus, szín és árnyék mindenhol.
+pub(crate) fn world_prompt_text(assets: &GameAssets) -> impl Bundle {
+    (
+        Text::new(""),
+        ui_font(assets, 12.0, false),
+        TextColor(Color::srgb(0.88, 0.88, 0.88)),
+        TextShadow {
+            offset: Vec2::new(1.0, 1.0),
+            color: Color::srgba(0.0, 0.0, 0.0, 0.9),
+        },
+        TextLayout::justify(Justify::Center),
+    )
+}
+
+/// A képernyő-pont alá teszi a promptot a szöveggel, vagy elrejti, ha nincs cél.
+pub(crate) fn place_world_prompt(
+    node: &mut Node,
+    visibility: &mut Visibility,
+    text: &mut Text,
+    target: Option<(Vec2, String)>,
+) {
+    match target {
+        Some((screen, label)) => {
+            let left = Val::Px(screen.x - WORLD_PROMPT_WIDTH * 0.5);
+            let top = Val::Px(screen.y);
+            if node.left != left {
+                node.left = left;
+            }
+            if node.top != top {
+                node.top = top;
+            }
+            if text.0 != label {
+                text.0 = label;
+            }
+            if *visibility != Visibility::Inherited {
+                *visibility = Visibility::Inherited;
+            }
+        }
+        None => {
+            if *visibility != Visibility::Hidden {
+                *visibility = Visibility::Hidden;
+            }
+        }
+    }
 }
 
 pub(crate) fn framed_image(image: Handle<Image>, border: f32) -> ImageNode {

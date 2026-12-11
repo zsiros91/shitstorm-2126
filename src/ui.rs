@@ -5,6 +5,7 @@ use crate::assets::GameAssets;
 use crate::combat::{Dead, EnemyKilled, Health};
 use crate::enemy::EnemyVisual;
 use crate::gameplay::{MatchStats, ObjectiveStatus};
+use crate::inventory::{Inventory, InventoryOpen, WEAPON_SLOTS};
 use crate::player::{Player, PlayerOwner, Stamina};
 use crate::session::{SessionState, authority_active};
 use crate::states::{GameSet, GameState, InputCaptureBlocked, Paused, gameplay_active};
@@ -13,7 +14,7 @@ use crate::ui_theme::{
 };
 use crate::weapon::WeaponState;
 
-const CONTROLS_HINT: &str = "WASD MOVE   SHIFT SPRINT   LMB FIRE   1/2/3 WEAPON   R RELOAD   T TURRET   E/B/C REPAIR/BATTERY/AMMO   H HEAL";
+const CONTROLS_HINT: &str = "WASD MOVE   SHIFT SPRINT   LMB FIRE   1/2 WHEEL WEAPON   R RELOAD   T TURRET   Q PICK UP   TAB INVENTORY   Y TURRET INV   E/B/C REPAIR/BATTERY/AMMO   H HEAL";
 
 pub const ZONE_NAME: &str = "DUSTWIND JUNCTION";
 
@@ -71,8 +72,28 @@ enum VitalBar {
 #[derive(Component)]
 struct MagTick(usize);
 
+/// A hotbar slot for weapon slot 1 or 2.
 #[derive(Component)]
 struct HotbarSlot(u8);
+
+/// The weapon picture inside a hotbar slot.
+#[derive(Component)]
+struct HotbarIcon(u8);
+
+/// The key number in the corner of a hotbar slot.
+#[derive(Component)]
+struct HotbarNumber(u8);
+
+const HOTBAR_BORDER: Color = Color::srgba(0.4, 0.45, 0.44, 0.75);
+const HOTBAR_BORDER_ACTIVE: Color = Color::srgba(1.0, 0.82, 0.35, 0.95);
+/// Light enough for the dark weapon sprites to read (same as the inventory weapon slots).
+const HOTBAR_BACKGROUND: Color = Color::srgba(0.29, 0.32, 0.32, 0.85);
+const HOTBAR_BACKGROUND_ACTIVE: Color = Color::srgba(0.4, 0.37, 0.24, 0.9);
+const HOTBAR_NUMBER: Color = Color::srgba(0.6, 0.66, 0.64, 0.8);
+const HOTBAR_NUMBER_ACTIVE: Color = Color::srgb(1.0, 0.86, 0.4);
+/// The weapon itself is ~28x10 px inside its 32x32 sprite: shown at 2x it needs a wide slot.
+const HOTBAR_SLOT_WIDTH: f32 = 76.0;
+const HOTBAR_ICON_SCALE: f32 = 2.0;
 
 /// Thin reload progress strip under the magazine gauge.
 #[derive(Component)]
@@ -126,6 +147,9 @@ impl Plugin for UiPlugin {
                         .run_if(in_state(GameState::Playing))
                         .run_if(overlay_active),
                     update_hud.in_set(GameSet::Ui).run_if(gameplay_active),
+                    update_hotbar
+                        .in_set(GameSet::Ui)
+                        .run_if(in_state(GameState::Playing)),
                     move_crosshair.run_if(in_state(GameState::Playing)),
                     count_kills.in_set(GameSet::Ui).run_if(authority_active),
                 ),
@@ -167,12 +191,19 @@ fn sync_input_capture(
     blocked.0 = paused.0 || leave.0;
 }
 
+/// A rögzített HUD panelek méretei; a `hud_blocks` és az inventory panel margói is ezekből jönnek.
+pub(crate) const HUD_BOTTOM_STRIP_HEIGHT: f32 = 118.0;
+pub(crate) const HUD_RIGHT_WIDTH: f32 = 196.0;
+pub(crate) const HUD_RIGHT_TOP_HEIGHT: f32 = 194.0;
+const HUD_LEFT_WIDTH: f32 = 330.0;
+const HUD_LEFT_HEIGHT: f32 = 86.0;
+
 /// True when a viewport point sits on one of the fixed HUD panels
 /// (zone block, vitals panel, bottom strip with hotbar / help / ammo).
 pub fn hud_blocks(point: Vec2, size: Vec2) -> bool {
-    point.y > size.y - 118.0
-        || (point.x > size.x - 196.0 && point.y < 194.0)
-        || (point.x < 330.0 && point.y < 86.0)
+    point.y > size.y - HUD_BOTTOM_STRIP_HEIGHT
+        || (point.x > size.x - HUD_RIGHT_WIDTH && point.y < HUD_RIGHT_TOP_HEIGHT)
+        || (point.x < HUD_LEFT_WIDTH && point.y < HUD_LEFT_HEIGHT)
 }
 
 /// True when the mouse is over one of the fixed HUD panels. The weapon
@@ -338,46 +369,32 @@ fn spawn_hud(mut commands: Commands, assets: Res<GameAssets>) {
                 ..default()
             },))
                 .with_children(|bar| {
-                    for slot in 1..=5 {
-                        let selected = slot == 1;
+                    for slot in 1..=WEAPON_SLOTS as u8 {
                         bar.spawn((
                             Node {
-                                width: Val::Px(48.0),
+                                width: Val::Px(HOTBAR_SLOT_WIDTH),
                                 height: Val::Px(48.0),
                                 border: UiRect::all(Val::Px(1.0)),
                                 align_items: AlignItems::Center,
                                 justify_content: JustifyContent::Center,
+                                overflow: Overflow::clip(),
                                 ..default()
                             },
-                            ImageNode::new(if selected {
-                                assets.ui_slot_hover.clone()
-                            } else {
-                                assets.ui_slot.clone()
-                            }),
-                            BorderColor::all(if selected {
-                                Color::srgba(1.0, 0.82, 0.35, 0.95)
-                            } else {
-                                Color::srgba(0.4, 0.45, 0.44, 0.75)
-                            }),
-                            HotbarSlot(slot as u8),
+                            BackgroundColor(HOTBAR_BACKGROUND),
+                            BorderColor::all(HOTBAR_BORDER),
+                            HotbarSlot(slot),
                         ))
                         .with_children(|slot_node| {
-                            let icon = match slot {
-                                1 => Some(assets.rifle_auto_g36.clone()),
-                                2 => Some(assets.rifle_auto_aa12.clone()),
-                                3 => Some(assets.smg_kriss_vector.clone()),
-                                _ => None,
-                            };
-                            if let Some(icon) = icon {
-                                slot_node.spawn((
-                                    ImageNode::new(icon),
-                                    Node {
-                                        width: Val::Px(34.0),
-                                        height: Val::Px(30.0),
-                                        ..default()
-                                    },
-                                ));
-                            }
+                            slot_node.spawn((
+                                ImageNode::default(),
+                                Node {
+                                    width: Val::Px(32.0),
+                                    height: Val::Px(32.0),
+                                    ..default()
+                                },
+                                Visibility::Hidden,
+                                HotbarIcon(slot),
+                            ));
                             slot_node.spawn((
                                 Node {
                                     position_type: PositionType::Absolute,
@@ -387,11 +404,8 @@ fn spawn_hud(mut commands: Commands, assets: Res<GameAssets>) {
                                 },
                                 Text::new(slot.to_string()),
                                 ui_font(&assets, 11.0, true),
-                                TextColor(if selected {
-                                    Color::srgb(1.0, 0.86, 0.4)
-                                } else {
-                                    Color::srgba(0.6, 0.66, 0.64, 0.8)
-                                }),
+                                TextColor(HOTBAR_NUMBER),
+                                HotbarNumber(slot),
                             ));
                         });
                     }
@@ -641,9 +655,72 @@ fn text_node(left: Val, top: Val) -> Node {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn update_hud(
+/// The hotbar mirrors the local player's two weapon slots. Runs only when the
+/// inventory changed (pickup, drop, swap, switch).
+fn update_hotbar(
     assets: Res<GameAssets>,
+    session: Res<SessionState>,
+    players: Query<(&PlayerOwner, Ref<Inventory>), With<Player>>,
+    rebuilt: Query<(), Added<HotbarSlot>>,
+    mut slots: Query<(&HotbarSlot, &mut BackgroundColor, &mut BorderColor)>,
+    mut icons: Query<(&HotbarIcon, &mut ImageNode, &mut Node, &mut Visibility)>,
+    mut numbers: Query<(&HotbarNumber, &mut TextColor)>,
+) {
+    let Some((_, inventory)) = players
+        .iter()
+        .find(|(owner, _)| owner.0 == session.local_slot)
+    else {
+        return;
+    };
+    if !inventory.is_changed() && rebuilt.is_empty() {
+        return;
+    }
+    let active = |number: u8| usize::from(number) == usize::from(inventory.active_weapon) + 1;
+    let weapon = |number: u8| {
+        usize::from(number)
+            .checked_sub(1)
+            .and_then(|slot| inventory.weapons.get(slot).copied().flatten())
+    };
+
+    for (slot, mut background, mut border) in &mut slots {
+        let selected = active(slot.0) && weapon(slot.0).is_some();
+        background.0 = if selected {
+            HOTBAR_BACKGROUND_ACTIVE
+        } else {
+            HOTBAR_BACKGROUND
+        };
+        *border = BorderColor::all(if selected {
+            HOTBAR_BORDER_ACTIVE
+        } else {
+            HOTBAR_BORDER
+        });
+    }
+    for (icon, mut image, mut node, mut visibility) in &mut icons {
+        match weapon(icon.0) {
+            Some(item) => {
+                image.image = item.kind.image(&assets);
+                let size = item.kind.sprite_size() * HOTBAR_ICON_SCALE;
+                node.width = Val::Px(size.x);
+                node.height = Val::Px(size.y);
+                node.min_width = Val::Px(size.x);
+                node.min_height = Val::Px(size.y);
+                visibility.set_if_neq(Visibility::Inherited);
+            }
+            None => {
+                visibility.set_if_neq(Visibility::Hidden);
+            }
+        }
+    }
+    for (number, mut color) in &mut numbers {
+        color.0 = if active(number.0) {
+            HOTBAR_NUMBER_ACTIVE
+        } else {
+            HOTBAR_NUMBER
+        };
+    }
+}
+
+fn update_hud(
     session: Res<SessionState>,
     players: Query<(&Health, &Stamina, &WeaponState, &PlayerOwner), (With<Player>, Without<Dead>)>,
     enemies: Query<(), With<EnemyVisual>>,
@@ -658,7 +735,6 @@ fn update_hud(
         Option<&ReloadBar>,
     )>,
     mut flashes: Query<&mut DamageFlash>,
-    mut hotbar_slots: Query<(&HotbarSlot, &mut ImageNode, &mut BorderColor)>,
     mut last_health: Local<f32>,
 ) {
     let local_alive = players
@@ -724,19 +800,6 @@ fn update_hud(
     }
 
     let hostiles = enemies.iter().count();
-    for (slot, mut image, mut border) in &mut hotbar_slots {
-        let selected = slot.0 == weapon.kind.slot();
-        image.image = if selected {
-            assets.ui_slot_hover.clone()
-        } else {
-            assets.ui_slot.clone()
-        };
-        *border = BorderColor::all(if selected {
-            Color::srgba(1.0, 0.82, 0.35, 0.95)
-        } else {
-            Color::srgba(0.4, 0.45, 0.44, 0.75)
-        });
-    }
 
     for (mut text, kind) in &mut texts {
         match kind {
@@ -813,12 +876,13 @@ fn move_crosshair(
     window: Single<&Window, With<PrimaryWindow>>,
     paused: Res<Paused>,
     leave: Res<LeavePrompt>,
+    inventory_open: Res<InventoryOpen>,
     mut crosshair: Query<(&mut Node, &mut Visibility), With<Crosshair>>,
     mut flashes: Query<(&mut BackgroundColor, &mut DamageFlash)>,
     time: Res<Time>,
 ) {
     let cursor = window.cursor_position();
-    let visible = !paused.0 && !leave.0 && cursor.is_some();
+    let visible = !paused.0 && !leave.0 && !inventory_open.0 && cursor.is_some();
 
     for (mut node, mut visibility) in &mut crosshair {
         *visibility = if visible {
@@ -841,14 +905,16 @@ fn move_crosshair(
     }
 }
 
-/// The OS cursor is hidden while playing; the sprite crosshair replaces it.
+/// The OS cursor is hidden while playing; the sprite crosshair replaces it. It comes
+/// back while the inventory is open so slots can be clicked and dragged.
 fn sync_cursor(
     state: Res<State<GameState>>,
     paused: Res<Paused>,
     leave: Res<LeavePrompt>,
+    inventory_open: Res<InventoryOpen>,
     mut cursors: Query<&mut CursorOptions, With<PrimaryWindow>>,
 ) {
-    let visible = *state.get() != GameState::Playing || paused.0 || leave.0;
+    let visible = *state.get() != GameState::Playing || paused.0 || leave.0 || inventory_open.0;
     for mut cursor in &mut cursors {
         if cursor.visible != visible {
             cursor.visible = visible;
@@ -946,7 +1012,6 @@ fn pause_button_action(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn apply_pause_action(
     action: PauseAction,
     paused: &mut Paused,
@@ -1095,10 +1160,11 @@ fn sync_pause_overlay(
                     TextColor(TEXT_MUTED),
                 ));
             });
-    } else if !paused.0 && !leave.0 {
-        if let Some(entity) = existing {
-            commands.entity(entity).despawn();
-        }
+    } else if !paused.0
+        && !leave.0
+        && let Some(entity) = existing
+    {
+        commands.entity(entity).despawn();
     }
 }
 

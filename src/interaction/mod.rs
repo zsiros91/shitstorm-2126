@@ -12,7 +12,7 @@ mod apply;
 mod channel;
 mod focus;
 mod input;
-mod outline;
+pub(crate) mod outline;
 mod progress_bar;
 mod prompt;
 
@@ -28,6 +28,25 @@ pub(crate) use input::capture_interact_input;
 
 /// How close (centre to centre, in world units) a target must be to be usable.
 pub(crate) const INTERACT_RADIUS: f32 = 40.0;
+
+/// How close a ground item must be to be picked up. Smaller than [`INTERACT_RADIUS`] on
+/// purpose: a dropped item lands just outside it, so it does not pop its prompt up
+/// again (or get picked straight back up) the moment it is thrown.
+pub(crate) const PICKUP_RADIUS: f32 = 28.0;
+
+/// The closest candidate within `radius` of `origin`. Shared by turret / partner focus
+/// and by item pickup, so both always agree on what "nearest" means.
+pub(crate) fn nearest_within<T>(
+    origin: Vec2,
+    radius: f32,
+    candidates: impl Iterator<Item = (T, Vec2)>,
+) -> Option<T> {
+    candidates
+        .map(|(item, position)| (item, origin.distance_squared(position)))
+        .filter(|(_, distance_squared)| *distance_squared <= radius * radius)
+        .min_by(|left, right| left.1.total_cmp(&right.1))
+        .map(|(item, _)| item)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum InteractKind {

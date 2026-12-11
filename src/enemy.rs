@@ -429,7 +429,6 @@ fn effective_attack_distance(
     attack_range + enemy_radius + player_hurtbox.extent_along(direction)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn enemy_ai(
     time: Res<Time>,
     arena: Res<Arena>,
@@ -715,7 +714,6 @@ fn enemy_ai(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn fire_floating_monster(
     commands: &mut Commands,
     assets: &GameAssets,

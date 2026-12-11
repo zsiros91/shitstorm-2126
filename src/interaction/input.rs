@@ -15,7 +15,6 @@ const BINDINGS: [(KeyCode, InteractKind); 4] = [
 ];
 
 /// Interactions are channelled, so only a held key counts.
-#[allow(clippy::type_complexity)]
 pub(crate) fn capture_interact_input(
     keys: Res<ButtonInput<KeyCode>>,
     blocked: Res<InputCaptureBlocked>,

@@ -87,7 +87,7 @@ impl Plugin for CollisionPlugin {
     }
 }
 
-fn rebuild_static_colliders(
+pub(crate) fn rebuild_static_colliders(
     mut colliders: ResMut<StaticColliders>,
     added: Query<(), Added<StaticCollider>>,
     mut removed: RemovedComponents<StaticCollider>,

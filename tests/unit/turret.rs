@@ -1,7 +1,10 @@
 use super::{
-    Battery, Collider, Turret, closest_target, rotate_angle_towards, shortest_angle_difference,
+    Battery, Collider, ROUNDS_PER_AMMO, TURRET_RANGE, Turret, TurretInventory, battery_wants_item,
+    closest_target, feed_battery, rotate_angle_towards, shortest_angle_difference, take_round,
     turret_position_next_to_player, turret_position_valid, update_turret_bars, update_turrets,
 };
+use crate::items::{ItemId, ItemStack};
+use crate::weapon::{WeaponItem, WeaponKind};
 use bevy::prelude::{App, IntoScheduleConfigs, Update, Vec2, World};
 
 #[test]
@@ -96,28 +99,91 @@ fn turret_system_queries_initialize_without_conflicts() {
 }
 
 #[test]
-fn turret_reload_carries_fractional_progress_and_caps_at_max() {
+fn the_turret_inherits_the_weapons_stats_but_keeps_its_own_range_limit() {
+    let rifle = Turret::new(WeaponItem::full(WeaponKind::RifleAutoG36));
+    assert_eq!(rifle.damage(), 22.0);
+    assert_eq!(
+        rifle.range, TURRET_RANGE,
+        "a G36 1316-os hatótávját a turret levágja"
+    );
+
+    let shotgun = Turret::new(WeaponItem::full(WeaponKind::RifleAutoAa12));
+    assert_eq!(shotgun.damage(), 4.5);
+    assert_eq!(shotgun.range, 360.0, "a fegyver rövidebb hatótávja marad");
+    assert_eq!(shotgun.weapon.pellet_count, 10);
+
     let mut turret = Turret::basic();
-    turret.ammo = 10;
+    turret.loaded = 7;
+    turret.set_weapon(WeaponItem::full(WeaponKind::SmgKrissVector));
+    assert_eq!(turret.weapon.kind, WeaponKind::SmgKrissVector);
+    assert_eq!(
+        turret.loaded(),
+        7,
+        "fegyvercsere nem dobja el a betöltött lövéseket"
+    );
+}
 
-    turret.reload(0.6);
-    assert_eq!(turret.ammo, 10);
-    turret.reload(0.6);
-    assert_eq!(turret.ammo, 11);
+#[test]
+fn a_new_turret_starts_with_a_g36_and_a_stack_of_ammo() {
+    let inventory = TurretInventory::starting();
 
-    turret.reload(10_000.0);
-    assert_eq!(turret.ammo, turret.max_ammo);
-    assert!(!turret.needs_ammo());
+    assert_eq!(inventory.weapon.kind, WeaponKind::RifleAutoG36);
+    assert_eq!(inventory.ammo_boxes(), 8);
+    assert_eq!(Turret::basic().rounds(&inventory), 8 * ROUNDS_PER_AMMO);
+}
+
+#[test]
+fn rounds_come_from_the_loaded_magazine_first_then_from_boxes_in_the_grid() {
+    let mut turret = Turret::basic();
+    let mut inventory = TurretInventory::starting();
+    inventory.slots[0] = Some(ItemStack::new(ItemId::Ammo, 2));
+
+    assert!(take_round(&mut turret, &mut inventory));
+    assert_eq!(inventory.ammo_boxes(), 1, "az első lövés új dobozt nyit");
+    assert_eq!(turret.loaded(), ROUNDS_PER_AMMO - 1);
+    assert_eq!(turret.rounds(&inventory), 2 * ROUNDS_PER_AMMO - 1);
+
+    for _ in 0..(2 * ROUNDS_PER_AMMO - 1) {
+        assert!(take_round(&mut turret, &mut inventory));
+    }
+    assert_eq!(turret.rounds(&inventory), 0);
+    assert!(
+        !take_round(&mut turret, &mut inventory),
+        "nincs több lőszer"
+    );
+}
+
+#[test]
+fn stored_batteries_are_used_only_when_they_fit_into_the_battery() {
+    let mut inventory = TurretInventory::starting();
+    inventory.slots[1] = Some(ItemStack::new(ItemId::Battery, 2));
+    let mut battery = Battery::default();
+
+    assert!(
+        !battery_wants_item(&battery, &inventory),
+        "a teli akku nem kér"
+    );
+
+    battery.charge = 80.0;
+    assert!(!battery_wants_item(&battery, &inventory), "80 + 25 > 100");
+
+    battery.charge = 75.0;
+    assert!(battery_wants_item(&battery, &inventory));
+    feed_battery(&mut battery, &mut inventory);
+    assert_eq!(battery.charge, 100.0);
+    assert_eq!(inventory.batteries(), 1);
 }
 
 #[test]
 fn battery_recharge_is_capped_and_reports_its_fraction() {
-    let mut battery = Battery::default();
-    battery.charge = 25.0;
+    let mut battery = Battery {
+        charge: 25.0,
+        ..Battery::default()
+    };
     assert_eq!(battery.fraction(), 0.25);
 
     battery.recharge(1_000.0);
-    assert!(battery.is_full());
+    assert_eq!(battery.charge, battery.max);
 }
 
 #[test]

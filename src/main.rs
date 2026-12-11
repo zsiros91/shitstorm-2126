@@ -1,4 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+// Bevy systems take their dependencies as parameters and queries, so long argument
+// lists and nested query types are the norm, not a smell (same as Bevy's own templates).
+#![allow(clippy::type_complexity, clippy::too_many_arguments)]
 
 mod arena;
 mod assets;
@@ -12,17 +15,22 @@ mod fx;
 mod gameplay;
 mod healthbar;
 mod interaction;
+mod inventory;
+mod items;
 mod lobby;
 mod logfile;
 mod menu;
 mod modes;
 mod net;
 mod perf;
+mod pickup;
 mod player;
+mod rate_limit;
 mod session;
 mod spatial;
 mod states;
 mod turret;
+mod turret_inventory;
 mod ui;
 mod ui_theme;
 mod weapon;
@@ -50,12 +58,12 @@ fn asset_path() -> String {
     if std::path::Path::new(&manifest_assets).is_dir() {
         return manifest_assets;
     }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            let beside_exe = dir.join("assets");
-            if beside_exe.is_dir() {
-                return beside_exe.to_string_lossy().into_owned();
-            }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        let beside_exe = dir.join("assets");
+        if beside_exe.is_dir() {
+            return beside_exe.to_string_lossy().into_owned();
         }
     }
     "assets".to_string()
@@ -126,6 +134,10 @@ fn main() {
             arena::ArenaPlugin,
             healthbar::HealthBarPlugin,
             interaction::InteractionPlugin,
+            items::ItemsPlugin,
+            inventory::InventoryPlugin,
+            pickup::PickupPlugin,
+            rate_limit::RateLimitPlugin,
         ))
         .add_plugins((
             player::PlayerPlugin,

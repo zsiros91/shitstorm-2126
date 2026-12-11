@@ -5,9 +5,12 @@ use super::channel::{Channel, Job};
 use super::focus::{closest_in_reach, needs_help};
 use super::{InteractIntent, InteractKind, InteractProgress};
 use crate::combat::{Dead, Health};
+use crate::inventory::Inventory;
+use crate::items::{ItemDefs, ItemId, ItemStack};
 use crate::net::DisconnectedPlayer;
 use crate::player::{MoveIntent, Player};
 use crate::turret::{Battery, Turret};
+use crate::turret_inventory::{TurretInventory, ammo_missing_fraction, battery_missing_fraction};
 
 const REVIVE_HEALTH_FRACTION: f32 = 0.4;
 
@@ -19,8 +22,8 @@ fn can_self_heal(health: &Health) -> bool {
 
 /// Everything an interaction can act on, and how to read and change it.
 #[derive(SystemParam)]
-#[allow(clippy::type_complexity)]
 pub(super) struct Targets<'w, 's> {
+    defs: Res<'w, ItemDefs>,
     turrets: Query<
         'w,
         's,
@@ -28,10 +31,10 @@ pub(super) struct Targets<'w, 's> {
             Entity,
             &'static Transform,
             &'static mut Health,
-            &'static mut Turret,
             &'static mut Battery,
+            &'static mut TurretInventory,
         ),
-        Without<Player>,
+        (With<Turret>, Without<Player>),
     >,
     players: Query<
         'w,
@@ -41,11 +44,20 @@ pub(super) struct Targets<'w, 's> {
             &'static Transform,
             &'static mut Health,
             &'static mut MoveIntent,
+            &'static mut Inventory,
             Has<Dead>,
             Has<DisconnectedPlayer>,
         ),
         (With<Player>, Without<Turret>),
     >,
+}
+
+/// One item from the player's inventory into the turret's, if it fits.
+fn deposit(carried: &mut Inventory, turret: &mut TurretInventory, id: ItemId, defs: &ItemDefs) {
+    if !turret.has_room_for(id, defs) || !carried.remove_one(id) {
+        return;
+    }
+    turret.try_add(ItemStack::new(id, 1), defs);
 }
 
 impl Targets<'_, '_> {
@@ -64,10 +76,10 @@ impl Targets<'_, '_> {
             origin,
             self.players
                 .iter()
-                .filter(|(entity, _, health, _, down, gone)| {
+                .filter(|(entity, _, health, _, _, down, gone)| {
                     *entity != actor && needs_help(health, *down, *gone)
                 })
-                .map(|(entity, transform, _, _, down, _)| {
+                .map(|(entity, transform, _, _, _, down, _)| {
                     ((entity, down), transform.translation.xy())
                 }),
         )
@@ -88,15 +100,24 @@ impl Targets<'_, '_> {
     }
 
     /// Fraction of the target's maximum that is still missing, or `None` when the job
-    /// can no longer be done.
+    /// can no longer be done. Turret upkeep also needs the item in the player's
+    /// inventory (scrap, battery, ammo) and, for the last two, room in the turret.
     fn missing(&self, job: Job, actor: Entity) -> Option<f32> {
         match job {
             Job::Service(kind, entity) => {
-                let (_, _, health, turret, battery) = self.turrets.get(entity).ok()?;
+                let (_, _, health, battery, turret) = self.turrets.get(entity).ok()?;
+                let (_, _, _, _, carried, ..) = self.players.get(actor).ok()?;
+                let defs = &self.defs;
                 match kind {
-                    InteractKind::Repair => Some(1.0 - health.fraction()),
-                    InteractKind::Recharge => Some(1.0 - battery.fraction()),
-                    InteractKind::Reload => Some(turret.missing_ammo_fraction()),
+                    InteractKind::Repair => {
+                        (carried.count(ItemId::MetalScrap) > 0).then(|| 1.0 - health.fraction())
+                    }
+                    InteractKind::Recharge => (carried.count(ItemId::Battery) > 0
+                        && turret.has_room_for(ItemId::Battery, defs))
+                    .then(|| battery_missing_fraction(battery, turret)),
+                    InteractKind::Reload => (carried.count(ItemId::Ammo) > 0
+                        && turret.has_room_for(ItemId::Ammo, defs))
+                    .then(|| ammo_missing_fraction(turret)),
                     InteractKind::Heal => None,
                 }
             }
@@ -115,24 +136,30 @@ impl Targets<'_, '_> {
         }
     }
 
-    /// Restores `amount` (a fraction of the target's maximum).
+    /// Carries out one finished step. `amount` is the fraction of the target's maximum
+    /// it is worth; battery and ammo move exactly one item per step instead.
     fn apply(&mut self, commands: &mut Commands, job: Job, actor: Entity, amount: f32) {
         match job {
             Job::Service(kind, entity) => {
-                let Ok((_, _, mut health, mut turret, mut battery)) = self.turrets.get_mut(entity)
-                else {
+                let Ok((_, _, mut health, _, mut turret)) = self.turrets.get_mut(entity) else {
+                    return;
+                };
+                let Ok((_, _, _, _, mut carried, ..)) = self.players.get_mut(actor) else {
                     return;
                 };
                 match kind {
                     InteractKind::Repair => {
-                        let max = health.max;
-                        health.heal(max * amount);
+                        if carried.remove_one(ItemId::MetalScrap) {
+                            let max = health.max;
+                            health.heal(max * amount);
+                        }
                     }
                     InteractKind::Recharge => {
-                        let max = battery.max;
-                        battery.recharge(max * amount);
+                        deposit(&mut carried, &mut turret, ItemId::Battery, &self.defs);
                     }
-                    InteractKind::Reload => turret.reload_fraction(amount),
+                    InteractKind::Reload => {
+                        deposit(&mut carried, &mut turret, ItemId::Ammo, &self.defs);
+                    }
                     InteractKind::Heal => {}
                 }
             }
@@ -157,7 +184,6 @@ impl Targets<'_, '_> {
     }
 }
 
-#[allow(clippy::type_complexity)]
 pub(super) fn apply_interactions(
     time: Res<Time>,
     mut commands: Commands,

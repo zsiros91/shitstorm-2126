@@ -148,7 +148,6 @@ fn toggle_overlay(
     }
 }
 
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn update_overlay(
     time: Res<Time<Real>>,
     session: Res<SessionState>,

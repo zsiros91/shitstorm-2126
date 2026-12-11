@@ -7,6 +7,7 @@ use crate::combat::{
     BULLET_SPRITE_SIZE, Bullet, Dead, Lifetime, ProjectileKind, ProjectileVisual, Velocity,
 };
 use crate::fx::{FadeOut, FxEvent, FxOutbox, ScreenShake, spawn_casing};
+use crate::inventory::Inventory;
 use crate::player::{Aim, MoveIntent, PLAYER_GUN_HEIGHT_OFFSET, Player, PlayerOwner};
 use crate::session::{PlayerAction, SessionState, SlotAction, authority_active};
 use crate::states::{GameSet, GameState};
@@ -23,19 +24,68 @@ pub enum WeaponKind {
 }
 
 impl WeaponKind {
-    pub fn slot(self) -> u8 {
-        match self {
-            Self::RifleAutoG36 => 1,
-            Self::RifleAutoAa12 => 2,
-            Self::SmgKrissVector => 3,
-        }
-    }
-
     pub fn hud_label(self) -> &'static str {
         match self {
             Self::RifleAutoG36 => "5.56 // G36",
             Self::RifleAutoAa12 => "12G // AA12 AUTO",
             Self::SmgKrissVector => ".45 // KRISS VECTOR",
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::RifleAutoG36 => "G36",
+            Self::RifleAutoAa12 => "AA-12",
+            Self::SmgKrissVector => "Kriss Vector",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::RifleAutoG36 => "Accurate assault rifle. Rounds pierce two targets.",
+            Self::RifleAutoAa12 => "Automatic shotgun. Ten pellets, devastating up close.",
+            Self::SmgKrissVector => "Very fast SMG. Rounds pierce one target.",
+        }
+    }
+
+    pub fn mag_size(self) -> u32 {
+        match self {
+            Self::RifleAutoG36 => G36_MAG_SIZE,
+            Self::RifleAutoAa12 => AA12_MAG_SIZE,
+            Self::SmgKrissVector => KRISS_VECTOR_MAG_SIZE,
+        }
+    }
+
+    pub fn image(self, assets: &GameAssets) -> Handle<Image> {
+        match self {
+            Self::RifleAutoG36 => assets.rifle_auto_g36.clone(),
+            Self::RifleAutoAa12 => assets.rifle_auto_aa12.clone(),
+            Self::SmgKrissVector => assets.smg_kriss_vector.clone(),
+        }
+    }
+
+    /// Native size of the weapon sprite, in pixels.
+    pub fn sprite_size(self) -> Vec2 {
+        match self {
+            Self::RifleAutoAa12 => Vec2::new(32.0, 30.0),
+            Self::RifleAutoG36 | Self::SmgKrissVector => Vec2::splat(32.0),
+        }
+    }
+}
+
+/// A weapon as it is carried in a weapon slot or lies on the ground: the type and the
+/// rounds left in its magazine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WeaponItem {
+    pub kind: WeaponKind,
+    pub mag: u32,
+}
+
+impl WeaponItem {
+    pub fn full(kind: WeaponKind) -> Self {
+        Self {
+            kind,
+            mag: kind.mag_size(),
         }
     }
 }
@@ -61,6 +111,8 @@ impl WeaponState {
     }
 }
 
+/// The weapon in the player's hands (host side). Which weapons the player carries is
+/// in `Inventory::weapons`; this is the live state of the active one.
 #[derive(Component)]
 pub struct Weapon {
     pub kind: WeaponKind,
@@ -84,99 +136,77 @@ pub struct Weapon {
     pub pellet_count: u8,
     /// Maximum distance a projectile can travel, in world units.
     pub range: f32,
-    g36_mag: u32,
-    aa12_mag: u32,
-    kriss_vector_mag: u32,
 }
 
 impl Weapon {
-    pub fn rifle_auto_g36() -> Self {
-        Self {
-            kind: WeaponKind::RifleAutoG36,
-            damage: 22.0,
-            bullet_radius: 4.0,
-            bullet_speed: 940.0,
-            penetration: 2,
-            knockback: 180.0,
-            muzzle_offset: 23.0,
-            fire_interval: 0.11,
+    /// Takes a carried weapon in hand, with the rounds left in its magazine.
+    pub fn equipped(item: WeaponItem) -> Self {
+        let base = Self {
+            kind: item.kind,
+            damage: 0.0,
+            bullet_radius: 0.0,
+            bullet_speed: 0.0,
+            penetration: 0,
+            knockback: 0.0,
+            muzzle_offset: 22.0,
+            fire_interval: 0.0,
             cooldown: 0.0,
-            mag: G36_MAG_SIZE,
-            mag_size: G36_MAG_SIZE,
-            reload_time: 1.5,
+            mag: item.mag.min(item.kind.mag_size()),
+            mag_size: item.kind.mag_size(),
+            reload_time: 0.0,
             reload_left: 0.0,
             reloading: false,
-            spread: 0.05,
+            spread: 0.0,
             pellet_count: 1,
-            range: 1316.0,
-            g36_mag: G36_MAG_SIZE,
-            aa12_mag: AA12_MAG_SIZE,
-            kriss_vector_mag: KRISS_VECTOR_MAG_SIZE,
+            range: 0.0,
+        };
+        match item.kind {
+            WeaponKind::RifleAutoG36 => Self {
+                damage: 22.0,
+                bullet_radius: 4.0,
+                bullet_speed: 940.0,
+                penetration: 2,
+                knockback: 180.0,
+                muzzle_offset: 23.0,
+                fire_interval: 0.11,
+                reload_time: 1.5,
+                spread: 0.05,
+                range: 1316.0,
+                ..base
+            },
+            WeaponKind::RifleAutoAa12 => Self {
+                damage: 4.5,
+                bullet_radius: 2.0,
+                bullet_speed: 760.0,
+                knockback: 28.0,
+                fire_interval: 0.3,
+                reload_time: 1.8,
+                spread: 0.14,
+                pellet_count: 10,
+                range: 360.0,
+                ..base
+            },
+            WeaponKind::SmgKrissVector => Self {
+                damage: 12.0,
+                bullet_radius: 3.0,
+                bullet_speed: 900.0,
+                penetration: 1,
+                knockback: 100.0,
+                fire_interval: 0.055,
+                reload_time: 1.4,
+                spread: 0.18,
+                range: 850.0,
+                ..base
+            },
         }
     }
 
-    pub fn switch_to(&mut self, kind: WeaponKind) {
-        if self.kind == kind {
-            return;
+    /// The weapon in hand as a carried item (for storing it back in its slot).
+    pub fn item(&self) -> WeaponItem {
+        WeaponItem {
+            kind: self.kind,
+            mag: self.mag,
         }
-
-        match self.kind {
-            WeaponKind::RifleAutoG36 => self.g36_mag = self.mag,
-            WeaponKind::RifleAutoAa12 => self.aa12_mag = self.mag,
-            WeaponKind::SmgKrissVector => self.kriss_vector_mag = self.mag,
-        }
-
-        self.kind = kind;
-        match kind {
-            WeaponKind::RifleAutoG36 => {
-                self.damage = 22.0;
-                self.bullet_radius = 4.0;
-                self.bullet_speed = 940.0;
-                self.penetration = 2;
-                self.knockback = 180.0;
-                self.muzzle_offset = 23.0;
-                self.fire_interval = 0.11;
-                self.mag_size = G36_MAG_SIZE;
-                self.reload_time = 1.5;
-                self.spread = 0.05;
-                self.pellet_count = 1;
-                self.range = 1316.0;
-                self.mag = self.g36_mag;
-            }
-            WeaponKind::RifleAutoAa12 => {
-                self.damage = 4.5;
-                self.bullet_radius = 2.0;
-                self.bullet_speed = 760.0;
-                self.penetration = 0;
-                self.knockback = 28.0;
-                self.muzzle_offset = 22.0;
-                self.fire_interval = 0.3;
-                self.mag_size = AA12_MAG_SIZE;
-                self.reload_time = 1.8;
-                self.spread = 0.14;
-                self.pellet_count = 10;
-                self.range = 360.0;
-                self.mag = self.aa12_mag;
-            }
-            WeaponKind::SmgKrissVector => {
-                self.damage = 12.0;
-                self.bullet_radius = 3.0;
-                self.bullet_speed = 900.0;
-                self.penetration = 1;
-                self.knockback = 100.0;
-                self.muzzle_offset = 22.0;
-                self.fire_interval = 0.055;
-                self.mag_size = KRISS_VECTOR_MAG_SIZE;
-                self.reload_time = 1.4;
-                self.spread = 0.18;
-                self.pellet_count = 1;
-                self.range = 850.0;
-                self.mag = self.kriss_vector_mag;
-            }
-        }
-        self.cooldown = 0.0;
-        self.reloading = false;
-        self.reload_left = 0.0;
     }
 
     /// 0.0..=1.0 progress of the current reload, for the HUD gauge.
@@ -187,6 +217,25 @@ impl Weapon {
             1.0
         }
     }
+}
+
+/// Changes the carried weapons and keeps the weapon in hand in step with them. The live
+/// magazine is written back to its slot first, and if the active weapon is different
+/// afterwards, that one is taken in hand (with its own magazine; a reload is cancelled).
+pub(crate) fn change_loadout<R>(
+    inventory: &mut Inventory,
+    weapon: &mut Weapon,
+    change: impl FnOnce(&mut Inventory) -> R,
+) -> R {
+    inventory.store_active_weapon(weapon.item());
+    let before = (inventory.active_weapon, inventory.active());
+    let result = change(inventory);
+    if (inventory.active_weapon, inventory.active()) != before
+        && let Some(item) = inventory.active()
+    {
+        *weapon = Weapon::equipped(item);
+    }
+    result
 }
 
 pub struct WeaponPlugin;
@@ -209,31 +258,35 @@ impl Plugin for WeaponPlugin {
 
 fn apply_weapon_actions(
     mut actions: MessageReader<SlotAction>,
-    mut players: Query<(&PlayerOwner, &mut Weapon), Without<Dead>>,
+    mut players: Query<(&PlayerOwner, &mut Weapon, &mut Inventory), Without<Dead>>,
 ) {
     for action in actions.read() {
-        let Some((_, mut weapon)) = players.iter_mut().find(|(owner, _)| owner.0 == action.slot)
+        let Some((_, mut weapon, mut inventory)) = players
+            .iter_mut()
+            .find(|(owner, _, _)| owner.0 == action.slot)
         else {
             continue;
         };
         match action.action {
             PlayerAction::Reload => start_reload(&mut weapon),
-            PlayerAction::SwitchWeapon(slot) => {
-                if let Some(kind) = weapon_kind_from_slot(slot) {
-                    weapon.switch_to(kind);
+            // 1-based weapon slot number, as on the keyboard and the hotbar.
+            PlayerAction::SwitchWeapon(number) => {
+                let Some(slot) = usize::from(number).checked_sub(1) else {
+                    continue;
+                };
+                if inventory.weapons.get(slot).copied().flatten().is_some()
+                    && usize::from(inventory.active_weapon) != slot
+                {
+                    change_loadout(&mut inventory, &mut weapon, |inventory| {
+                        inventory.select_weapon(slot)
+                    });
                 }
             }
-            PlayerAction::PlaceTurret => {}
+            PlayerAction::PlaceTurret
+            | PlayerAction::Pickup
+            | PlayerAction::MoveItem { .. }
+            | PlayerAction::DropItem { .. } => {}
         }
-    }
-}
-
-fn weapon_kind_from_slot(slot: u8) -> Option<WeaponKind> {
-    match slot {
-        1 => Some(WeaponKind::RifleAutoG36),
-        2 => Some(WeaponKind::RifleAutoAa12),
-        3 => Some(WeaponKind::SmgKrissVector),
-        _ => None,
     }
 }
 
@@ -245,7 +298,6 @@ fn start_reload(weapon: &mut Weapon) {
     weapon.reload_left = weapon.reload_time;
 }
 
-#[allow(clippy::too_many_arguments)]
 fn update_weapons(
     time: Res<Time>,
     assets: Res<GameAssets>,
@@ -379,7 +431,7 @@ fn triangular_spread(spread: f32, sample_a: f32, sample_b: f32) -> f32 {
     (sample_a + sample_b - 1.0) * spread
 }
 
-fn shot_spread(kind: WeaponKind, spread: f32, sample_a: f32, sample_b: f32) -> f32 {
+pub(crate) fn shot_spread(kind: WeaponKind, spread: f32, sample_a: f32, sample_b: f32) -> f32 {
     match kind {
         WeaponKind::RifleAutoG36 => triangular_spread(spread, sample_a, sample_b),
         WeaponKind::RifleAutoAa12 | WeaponKind::SmgKrissVector => (sample_a * 2.0 - 1.0) * spread,

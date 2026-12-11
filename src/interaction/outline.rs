@@ -15,12 +15,12 @@ use crate::states::{GameSet, GameState};
 
 const SHADER_PATH: &str = "shaders/sprite_outline.wgsl";
 /// Outline thickness in world units. One world unit is one sprite pixel.
-const OUTLINE_THICKNESS: f32 = 2.0;
+const OUTLINE_THICKNESS: f32 = 1.0;
 /// `#E0E0E0`
 const OUTLINE_COLOR: Color = Color::srgb(224.0 / 255.0, 224.0 / 255.0, 224.0 / 255.0);
 
 #[derive(Asset, TypePath, AsBindGroup, Debug, Clone, PartialEq)]
-pub(super) struct OutlineMaterial {
+pub(crate) struct OutlineMaterial {
     #[uniform(0)]
     frame_uv: Vec4,
     #[uniform(1)]
@@ -46,7 +46,13 @@ impl Material2d for OutlineMaterial {
 
 impl OutlineMaterial {
     /// Describes what `sprite` currently shows, or `None` if it has no fixed size yet.
-    fn of(sprite: &Sprite, layouts: &Assets<TextureAtlasLayout>) -> Option<Self> {
+    /// `thickness` is in world units (one unit is one sprite pixel).
+    pub(crate) fn of(
+        sprite: &Sprite,
+        layouts: &Assets<TextureAtlasLayout>,
+        thickness: f32,
+        color: Color,
+    ) -> Option<Self> {
         let size = sprite.custom_size?;
         let frame_uv = match &sprite.texture_atlas {
             Some(atlas) => {
@@ -57,15 +63,16 @@ impl OutlineMaterial {
         };
         Some(Self {
             frame_uv,
-            size_thickness: Vec4::new(size.x, size.y, OUTLINE_THICKNESS, 0.0),
+            size_thickness: Vec4::new(size.x, size.y, thickness, 0.0),
             flip: Vec4::new(f32::from(sprite.flip_x), f32::from(sprite.flip_y), 0.0, 0.0),
-            color: OUTLINE_COLOR.into(),
+            color: color.into(),
             image: sprite.image.clone(),
         })
     }
 
-    fn quad_size(&self) -> Vec2 {
-        self.size_thickness.truncate().truncate() + Vec2::splat(2.0 * OUTLINE_THICKNESS)
+    /// The quad has to be larger than the sprite so the outline has room around it.
+    pub(crate) fn quad_size(&self) -> Vec2 {
+        self.size_thickness.truncate().truncate() + Vec2::splat(2.0 * self.size_thickness.z)
     }
 }
 
@@ -80,8 +87,9 @@ fn atlas_uv_rect(frame: URect, sheet: UVec2) -> Vec4 {
 #[derive(Component)]
 struct OutlineQuad;
 
+/// Shared unit quad that every outline stretches to its own size.
 #[derive(Resource)]
-struct OutlineQuadMesh(Handle<Mesh>);
+pub(crate) struct OutlineQuadMesh(pub(crate) Handle<Mesh>);
 
 /// The entity currently outlined and the quad that draws it.
 #[derive(Resource, Default)]
@@ -116,7 +124,6 @@ fn reset_outline(mut view: ResMut<OutlineView>) {
     *view = OutlineView::default();
 }
 
-#[allow(clippy::too_many_arguments)]
 fn sync_outline(
     mut commands: Commands,
     focus: Res<InteractionFocus>,
@@ -137,7 +144,8 @@ fn sync_outline(
 
         if let Some(target) = wanted
             && let Ok((sprite, _)) = targets.get(target)
-            && let Some(material) = OutlineMaterial::of(sprite, &layouts)
+            && let Some(material) =
+                OutlineMaterial::of(sprite, &layouts, OUTLINE_THICKNESS, OUTLINE_COLOR)
         {
             let handle = materials.add(material);
             let quad = commands
@@ -160,7 +168,8 @@ fn sync_outline(
     let Ok((sprite, target_transform)) = targets.get(target) else {
         return;
     };
-    let Some(material) = OutlineMaterial::of(sprite, &layouts) else {
+    let Some(material) = OutlineMaterial::of(sprite, &layouts, OUTLINE_THICKNESS, OUTLINE_COLOR)
+    else {
         return;
     };
 
@@ -201,7 +210,7 @@ mod tests {
             custom_size: Some(Vec2::new(32.0, 20.0)),
             ..default()
         };
-        let material = OutlineMaterial::of(&sprite, &Assets::default()).unwrap();
+        let material = OutlineMaterial::of(&sprite, &Assets::default(), 2.0, Color::WHITE).unwrap();
 
         assert_eq!(material.quad_size(), Vec2::new(36.0, 24.0));
     }

@@ -9,12 +9,17 @@ use super::focus::{closest_in_reach, needs_help};
 use super::prompt::{partner_prompt, turret_prompt};
 use super::{INTERACT_RADIUS, InteractIntent, InteractKind, InteractProgress};
 use crate::combat::{Dead, Health};
+use crate::inventory::Inventory;
+use crate::items::{ItemDefs, ItemId, ItemStack};
 use crate::player::{MoveIntent, Player};
-use crate::turret::{Battery, Turret, TurretState};
+use crate::turret::{Battery, Turret};
+use crate::turret_inventory::{AMMO_TARGET_BOXES, TurretInventory};
+use crate::weapon::{WeaponItem, WeaponKind};
 
 fn app_with_quarter_second_frames() -> App {
     let mut app = App::new();
     app.add_plugins(MinimalPlugins)
+        .init_resource::<ItemDefs>()
         .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
             250,
         )))
@@ -37,10 +42,18 @@ fn spawn_player(app: &mut App, kind: Option<InteractKind>, health: f32, x: f32) 
         .id()
 }
 
+fn empty_turret_inventory() -> TurretInventory {
+    TurretInventory {
+        slots: [None; crate::inventory::TURRET_GRID_SLOTS],
+        weapon: WeaponItem::full(WeaponKind::RifleAutoG36),
+    }
+}
+
 fn spawn_turret(app: &mut App, x: f32) -> Entity {
     app.world_mut()
         .spawn((
-            Turret::basic().with_ammo(0),
+            Turret::basic(),
+            empty_turret_inventory(),
             Transform::from_xyz(x, 0.0, 0.0),
             Health {
                 current: 50.0,
@@ -52,6 +65,19 @@ fn spawn_turret(app: &mut App, x: f32) -> Entity {
             },
         ))
         .id()
+}
+
+fn give(app: &mut App, player: Entity, id: ItemId, count: u32) {
+    let rest = app
+        .world_mut()
+        .get_mut::<Inventory>(player)
+        .unwrap()
+        .try_add(ItemStack::new(id, count), &ItemDefs::default());
+    assert_eq!(rest, None, "a teszt inventoryba elfér");
+}
+
+fn carried(app: &App, player: Entity, id: ItemId) -> u32 {
+    app.world().get::<Inventory>(player).unwrap().count(id)
 }
 
 fn frames(app: &mut App, count: usize) {
@@ -172,10 +198,13 @@ fn switching_target_discards_the_unfinished_step() {
 }
 
 #[test]
-fn holding_a_key_next_to_a_turret_services_it_in_steps() {
+fn holding_a_key_next_to_a_turret_services_it_in_steps_using_the_players_items() {
     let mut app = app_with_quarter_second_frames();
-    spawn_player(&mut app, Some(InteractKind::Repair), 100.0, 0.0);
+    let player = spawn_player(&mut app, Some(InteractKind::Repair), 100.0, 0.0);
     let turret = spawn_turret(&mut app, 20.0);
+    give(&mut app, player, ItemId::MetalScrap, 5);
+    give(&mut app, player, ItemId::Battery, 3);
+    give(&mut app, player, ItemId::Ammo, 4);
 
     frames(&mut app, 5);
     let repaired = app.world().get::<Health>(turret).unwrap().current;
@@ -183,21 +212,117 @@ fn holding_a_key_next_to_a_turret_services_it_in_steps() {
         (repaired - (50.0 + 0.15 * 180.0)).abs() < 1e-3,
         "one 15% step, got {repaired}"
     );
+    assert_eq!(
+        carried(&app, player, ItemId::MetalScrap),
+        4,
+        "a lépés egy hulladékba kerül"
+    );
 
     hold(&mut app, InteractKind::Recharge);
     frames(&mut app, 5);
-    assert!(app.world().get::<Battery>(turret).unwrap().charge >= 25.0);
+    let stored = app
+        .world()
+        .get::<TurretInventory>(turret)
+        .unwrap()
+        .batteries();
+    assert!(stored >= 1, "az elem a turret rácsába kerül");
+    assert_eq!(stored + carried(&app, player, ItemId::Battery), 3);
 
     hold(&mut app, InteractKind::Reload);
     frames(&mut app, 5);
-    assert!(app.world().get::<Turret>(turret).unwrap().ammo() > 0);
+    let boxes = app
+        .world()
+        .get::<TurretInventory>(turret)
+        .unwrap()
+        .ammo_boxes();
+    assert!(boxes >= 1, "a doboz a turret rácsába kerül");
+    assert_eq!(boxes + carried(&app, player, ItemId::Ammo), 4);
 }
 
 #[test]
-fn the_player_shows_progress_while_working_and_clears_it_when_they_stop() {
+fn upkeep_needs_the_item_in_the_players_inventory() {
+    let mut app = app_with_quarter_second_frames();
+    let player = spawn_player(&mut app, Some(InteractKind::Repair), 100.0, 0.0);
+    let turret = spawn_turret(&mut app, 20.0);
+
+    for kind in [
+        InteractKind::Repair,
+        InteractKind::Recharge,
+        InteractKind::Reload,
+    ] {
+        hold(&mut app, kind);
+        frames(&mut app, 8);
+        assert_eq!(app.world().get::<InteractProgress>(player).unwrap().0, 0);
+    }
+
+    assert_eq!(app.world().get::<Health>(turret).unwrap().current, 50.0);
+    let inventory = app.world().get::<TurretInventory>(turret).unwrap();
+    assert_eq!((inventory.batteries(), inventory.ammo_boxes()), (0, 0));
+}
+
+#[test]
+fn ammo_stops_at_the_target_and_nothing_moves_into_a_full_grid() {
+    let mut app = app_with_quarter_second_frames();
+    let player = spawn_player(&mut app, Some(InteractKind::Reload), 100.0, 0.0);
+    let turret = spawn_turret(&mut app, 20.0);
+    give(&mut app, player, ItemId::Ammo, 8);
+    app.world_mut()
+        .get_mut::<TurretInventory>(turret)
+        .unwrap()
+        .slots[0] = Some(ItemStack::new(ItemId::Ammo, AMMO_TARGET_BOXES - 2));
+
+    frames(&mut app, 20);
+
+    let boxes = app
+        .world()
+        .get::<TurretInventory>(turret)
+        .unwrap()
+        .ammo_boxes();
+    assert_eq!(boxes, AMMO_TARGET_BOXES, "a cél elérésekor megáll");
+    assert_eq!(carried(&app, player, ItemId::Ammo), 6);
+
+    // Teli rács: a játékosnál maradnak a tárgyak.
+    let full = ItemStack::new(ItemId::Ammo, 8);
+    app.world_mut()
+        .get_mut::<TurretInventory>(turret)
+        .unwrap()
+        .slots = [Some(full); crate::inventory::TURRET_GRID_SLOTS];
+    hold(&mut app, InteractKind::Recharge);
+    give(&mut app, player, ItemId::Battery, 2);
+    frames(&mut app, 12);
+    assert_eq!(carried(&app, player, ItemId::Battery), 2);
+}
+
+#[test]
+fn stored_batteries_count_towards_a_full_charge() {
+    let mut app = app_with_quarter_second_frames();
+    let player = spawn_player(&mut app, Some(InteractKind::Recharge), 100.0, 0.0);
+    let turret = spawn_turret(&mut app, 20.0);
+    give(&mut app, player, ItemId::Battery, 5);
+    // 10 töltés + 2 tárolt elem = 60: még két elem hiányzik a teljeshez.
+    app.world_mut()
+        .get_mut::<TurretInventory>(turret)
+        .unwrap()
+        .slots[0] = Some(ItemStack::new(ItemId::Battery, 2));
+
+    frames(&mut app, 20);
+
+    assert_eq!(
+        app.world()
+            .get::<TurretInventory>(turret)
+            .unwrap()
+            .batteries(),
+        4
+    );
+    assert_eq!(carried(&app, player, ItemId::Battery), 3);
+}
+
+#[test]
+fn the_progress_bar_shows_while_working_and_clears_it_when_they_stop() {
     let mut app = app_with_quarter_second_frames();
     let player = spawn_player(&mut app, Some(InteractKind::Repair), 100.0, 0.0);
     spawn_turret(&mut app, 20.0);
+    give(&mut app, player, ItemId::MetalScrap, 5);
 
     frames(&mut app, 3);
     assert!(app.world().get::<InteractProgress>(player).unwrap().0 > 0);
@@ -210,12 +335,14 @@ fn the_player_shows_progress_while_working_and_clears_it_when_they_stop() {
 #[test]
 fn turrets_out_of_reach_are_left_alone() {
     let mut app = app_with_quarter_second_frames();
-    spawn_player(&mut app, Some(InteractKind::Repair), 100.0, 0.0);
+    let player = spawn_player(&mut app, Some(InteractKind::Repair), 100.0, 0.0);
+    give(&mut app, player, ItemId::MetalScrap, 5);
     let turret = spawn_turret(&mut app, INTERACT_RADIUS + 10.0);
 
     frames(&mut app, 6);
 
     assert_eq!(app.world().get::<Health>(turret).unwrap().current, 50.0);
+    assert_eq!(carried(&app, player, ItemId::MetalScrap), 5);
 }
 
 #[test]
@@ -259,31 +386,38 @@ fn holding_heal_next_to_a_downed_partner_revives_them() {
 }
 
 #[test]
-fn prompts_list_only_the_keys_that_would_do_something() {
-    let full_state = TurretState {
-        ammo: 10,
-        max_ammo: 10,
-        head_angle: 0.0,
-    };
+fn prompts_list_the_keys_that_work_what_is_missing_and_the_inventory_key() {
+    let defs = ItemDefs::default();
     let hurt = Health {
         current: 1.0,
         max: 10.0,
     };
+    let mut carried = Inventory::default();
+    let stocked = TurretInventory::starting();
+    let empty = empty_turret_inventory();
 
-    assert_eq!(
-        turret_prompt(&Health::new(10.0), &Battery::default(), &full_state),
-        ""
-    );
+    // Minden rendben: csak az inventory gomb marad.
     assert_eq!(
         turret_prompt(
-            &hurt,
+            &Health::new(10.0),
             &Battery::default(),
-            &TurretState {
-                ammo: 3,
-                ..full_state
-            }
+            &stocked,
+            &carried,
+            &defs
         ),
-        "HOLD [E] REPAIR   [C] AMMO"
+        "[Y] INVENTORY"
+    );
+    // Sérült turret és üres rács, de a játékosnál nincs semmi: a hiányzó tárgyakat írja ki.
+    assert_eq!(
+        turret_prompt(&hurt, &Battery::default(), &empty, &carried, &defs),
+        "NEED SCRAP / AMMO\n[Y] INVENTORY"
+    );
+
+    carried.try_add(ItemStack::new(ItemId::MetalScrap, 2), &defs);
+    carried.try_add(ItemStack::new(ItemId::Ammo, 1), &defs);
+    assert_eq!(
+        turret_prompt(&hurt, &Battery::default(), &empty, &carried, &defs),
+        "HOLD [E] REPAIR   [C] AMMO\n[Y] INVENTORY"
     );
     assert_eq!(partner_prompt(true), "HOLD [H] REVIVE");
     assert_eq!(partner_prompt(false), "HOLD [H] HEAL");

@@ -10,17 +10,29 @@ use super::{
     CLIENT_INPUT_TIMEOUT_SECONDS, ClientInputWatchdog, NetPlugin, PredictedLocal, RenetClient,
     RenetServer, lobby_snapshot,
 };
+use crate::arena::Arena;
+use crate::collision::StaticColliders;
 use crate::combat::{
     Bullet, Dead, Health, ProjectileKind, ProjectileLaunch, ProjectileVisual, Velocity,
 };
 use crate::fx::{FxEvent, FxInbox, FxOutbox};
 use crate::gameplay::{ActiveGameMode, MatchStats, ObjectiveStatus};
+use crate::inventory::{
+    Inventory, InventoryNotice, SLOT_COUNT, TURRET_SLOT_BASE, TURRET_WEAPON_INDEX,
+    WEAPON_SLOT_BASE, process_inventory_ops,
+};
+use crate::items::{GroundItem, GroundWeapon, ItemDefs, ItemId, ItemStack, spawn_ground_item};
+use crate::pickup::process_pickups;
 use crate::player::{Aim, InputQueue, MoveIntent, Player, PlayerOwner, Stamina};
+use crate::rate_limit::ActionLimits;
 use crate::session::{
-    InputAck, InviteKey, MatchFinished, MatchResult, PlayerInput, PlayerSlot, SessionCommand,
-    SessionRole, SessionState, SlotAction,
+    InputAck, InviteKey, MatchFinished, MatchResult, PlayerAction, PlayerInput, PlayerSlot,
+    SessionCommand, SessionRole, SessionState, SlotAction,
 };
 use crate::states::{GameState, Paused};
+use crate::turret::Turret;
+use crate::turret_inventory::TurretInventory;
+use crate::weapon::{Weapon, WeaponItem, WeaponKind};
 
 fn lobby_app(session: SessionState) -> App {
     let mut app = App::new();
@@ -39,9 +51,20 @@ fn lobby_app(session: SessionState) -> App {
     app
 }
 
+/// A free local UDP port, never the same one twice in this test process. The probe
+/// socket is released before the host binds the port, so without the bookkeeping two
+/// parallel tests could be handed the same port and connect to each other's host.
 fn unused_port() -> u16 {
-    let socket = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
-    socket.local_addr().unwrap().port()
+    static HANDED_OUT: std::sync::Mutex<Vec<u16>> = std::sync::Mutex::new(Vec::new());
+    loop {
+        let socket = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
+        let port = socket.local_addr().unwrap().port();
+        let mut handed_out = HANDED_OUT.lock().unwrap();
+        if !handed_out.contains(&port) {
+            handed_out.push(port);
+            return port;
+        }
+    }
 }
 
 #[test]
@@ -790,4 +813,301 @@ fn predicted_local_redirects_replicated_transform() {
         redirected,
         "replicated transform overwrote the predicted transform"
     );
+}
+
+// --- A vendég oldali inventory útvonalak valódi hálózaton -----------------------
+
+#[derive(Resource, Default)]
+struct GuestNotices(Vec<InventoryNotice>);
+
+fn collect_guest_notices(
+    mut notices: MessageReader<InventoryNotice>,
+    mut seen: ResMut<GuestNotices>,
+) {
+    seen.0.extend(notices.read().copied());
+}
+
+/// Mindkét appot addig lépteti, amíg a feltétel teljesül (vagy lejár az idő).
+fn pump_until(
+    server_app: &mut App,
+    client_app: &mut App,
+    what: &str,
+    mut done: impl FnMut(&mut App, &mut App) -> bool,
+) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        server_app.update();
+        client_app.update();
+        if done(server_app, client_app) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    panic!("timed out: {what}");
+}
+
+/// Host + vendég, a host oldalon a felvétel/inventory rendszerekkel és egy-egy játékossal.
+fn inventory_apps() -> (App, App, Entity) {
+    let (mut server_app, mut client_app) = connected_lobby_apps();
+    server_app
+        .init_resource::<ItemDefs>()
+        .init_resource::<Arena>()
+        .init_resource::<StaticColliders>()
+        .init_resource::<ActionLimits>()
+        .add_systems(Update, (process_pickups, process_inventory_ops));
+    client_app
+        .init_resource::<GuestNotices>()
+        .add_systems(Update, collect_guest_notices);
+
+    spawn_test_player(&mut server_app, PlayerSlot::Host, 100.0);
+    let rifle = WeaponItem::full(WeaponKind::RifleAutoG36);
+    let guest = server_app
+        .world_mut()
+        .spawn((
+            Replicated,
+            Transform::default(),
+            Player,
+            PlayerOwner(PlayerSlot::Client),
+            Health::new(100.0),
+            Aim::default(),
+            Inventory::with_weapons([
+                Some(rifle),
+                Some(WeaponItem::full(WeaponKind::SmgKrissVector)),
+            ]),
+            Weapon::equipped(rifle),
+        ))
+        .id();
+    pump_until(
+        &mut server_app,
+        &mut client_app,
+        "guest player replicated",
+        |_, client| guest_inventory(client).is_some(),
+    );
+    (server_app, client_app, guest)
+}
+
+fn guest_inventory(app: &mut App) -> Option<Inventory> {
+    let mut players = app.world_mut().query::<(&PlayerOwner, &Inventory)>();
+    players
+        .iter(app.world())
+        .find(|(owner, _)| owner.0 == PlayerSlot::Client)
+        .map(|(_, inventory)| inventory.clone())
+}
+
+fn ground_stacks(app: &mut App) -> Vec<ItemStack> {
+    let mut items = app.world_mut().query::<&GroundItem>();
+    items.iter(app.world()).map(|item| item.stack).collect()
+}
+
+#[test]
+fn a_guest_pickup_request_fills_its_replicated_inventory() {
+    let (mut server_app, mut client_app, _) = inventory_apps();
+    spawn_ground_item(
+        &mut server_app.world_mut().commands(),
+        ItemStack::new(ItemId::Battery, 3),
+        Vec2::new(6.0, 0.0),
+    );
+    pump_until(
+        &mut server_app,
+        &mut client_app,
+        "item replicated",
+        |_, c| !ground_stacks(c).is_empty(),
+    );
+
+    client_app.world_mut().write_message(PlayerAction::Pickup);
+
+    pump_until(&mut server_app, &mut client_app, "pickup result", |_, c| {
+        guest_inventory(c)
+            .is_some_and(|inv| inv.slots[0] == Some(ItemStack::new(ItemId::Battery, 3)))
+    });
+    pump_until(&mut server_app, &mut client_app, "item removed", |_, c| {
+        ground_stacks(c).is_empty()
+    });
+}
+
+#[test]
+fn a_guest_with_a_full_inventory_is_told_so() {
+    let (mut server_app, mut client_app, guest) = inventory_apps();
+    server_app
+        .world_mut()
+        .get_mut::<Inventory>(guest)
+        .unwrap()
+        .slots = [Some(ItemStack::new(ItemId::Battery, 5)); SLOT_COUNT];
+    spawn_ground_item(
+        &mut server_app.world_mut().commands(),
+        ItemStack::new(ItemId::Battery, 1),
+        Vec2::new(6.0, 0.0),
+    );
+    pump_until(
+        &mut server_app,
+        &mut client_app,
+        "item replicated",
+        |_, c| !ground_stacks(c).is_empty(),
+    );
+
+    client_app.world_mut().write_message(PlayerAction::Pickup);
+
+    pump_until(&mut server_app, &mut client_app, "full notice", |_, c| {
+        c.world()
+            .resource::<GuestNotices>()
+            .0
+            .contains(&InventoryNotice::Full)
+    });
+    assert_eq!(
+        ground_stacks(&mut server_app).len(),
+        1,
+        "a tárgy a földön marad"
+    );
+}
+
+#[test]
+fn guest_drag_and_drop_moves_and_throws_items_through_the_host() {
+    let (mut server_app, mut client_app, guest) = inventory_apps();
+    server_app
+        .world_mut()
+        .get_mut::<Inventory>(guest)
+        .unwrap()
+        .slots[0] = Some(ItemStack::new(ItemId::Battery, 4));
+    pump_until(
+        &mut server_app,
+        &mut client_app,
+        "inventory replicated",
+        |_, c| guest_inventory(c).is_some_and(|inv| inv.slots[0].is_some()),
+    );
+
+    client_app
+        .world_mut()
+        .write_message(PlayerAction::MoveItem {
+            from: 0,
+            to: 7,
+            amount: 4,
+        });
+    pump_until(&mut server_app, &mut client_app, "move result", |_, c| {
+        guest_inventory(c).is_some_and(|inv| {
+            inv.slots[0].is_none() && inv.slots[7] == Some(ItemStack::new(ItemId::Battery, 4))
+        })
+    });
+
+    client_app
+        .world_mut()
+        .write_message(PlayerAction::DropItem { slot: 7, amount: 3 });
+    pump_until(&mut server_app, &mut client_app, "drop result", |_, c| {
+        guest_inventory(c)
+            .is_some_and(|inv| inv.slots[7] == Some(ItemStack::new(ItemId::Battery, 1)))
+            && ground_stacks(c) == [ItemStack::new(ItemId::Battery, 3)]
+    });
+}
+
+fn ground_weapons(app: &mut App) -> Vec<WeaponItem> {
+    let mut weapons = app.world_mut().query::<&GroundWeapon>();
+    weapons
+        .iter(app.world())
+        .map(|ground| ground.weapon)
+        .collect()
+}
+
+#[test]
+fn a_guest_drops_a_weapon_but_never_the_last_one() {
+    let (mut server_app, mut client_app, _) = inventory_apps();
+    let drop_first = PlayerAction::DropItem {
+        slot: WEAPON_SLOT_BASE as u8,
+        amount: 1,
+    };
+
+    client_app.world_mut().write_message(drop_first);
+    pump_until(
+        &mut server_app,
+        &mut client_app,
+        "weapon on the ground",
+        |_, c| {
+            ground_weapons(c) == [WeaponItem::full(WeaponKind::RifleAutoG36)]
+                && guest_inventory(c)
+                    .is_some_and(|inv| inv.weapons[0].is_none() && inv.active_weapon == 1)
+        },
+    );
+
+    client_app
+        .world_mut()
+        .write_message(PlayerAction::DropItem {
+            slot: WEAPON_SLOT_BASE as u8 + 1,
+            amount: 1,
+        });
+    pump_until(
+        &mut server_app,
+        &mut client_app,
+        "last weapon notice",
+        |_, c| {
+            c.world()
+                .resource::<GuestNotices>()
+                .0
+                .contains(&InventoryNotice::LastWeapon)
+        },
+    );
+    assert_eq!(
+        ground_weapons(&mut server_app).len(),
+        1,
+        "a Kriss a vendégnél marad"
+    );
+}
+
+fn guest_turret(app: &mut App) -> Option<TurretInventory> {
+    let mut turrets = app.world_mut().query::<&TurretInventory>();
+    turrets.iter(app.world()).next().cloned()
+}
+
+#[test]
+fn a_guest_loads_ammo_into_a_turret_and_swaps_its_gun_over_the_network() {
+    let (mut server_app, mut client_app, guest) = inventory_apps();
+    server_app
+        .world_mut()
+        .get_mut::<Inventory>(guest)
+        .unwrap()
+        .slots[0] = Some(ItemStack::new(ItemId::Ammo, 3));
+    server_app.world_mut().spawn((
+        Replicated,
+        Turret::basic(),
+        TurretInventory::starting(),
+        Transform::from_xyz(20.0, 0.0, 0.0),
+    ));
+    pump_until(
+        &mut server_app,
+        &mut client_app,
+        "turret replicated",
+        |_, c| {
+            guest_turret(c).is_some()
+                && guest_inventory(c).is_some_and(|inv| inv.slots[0].is_some())
+        },
+    );
+    let turret_cell = TURRET_SLOT_BASE as u8 + 1;
+
+    client_app
+        .world_mut()
+        .write_message(PlayerAction::MoveItem {
+            from: 0,
+            to: turret_cell,
+            amount: 3,
+        });
+    pump_until(
+        &mut server_app,
+        &mut client_app,
+        "ammo in the turret",
+        |_, c| {
+            guest_turret(c)
+                .is_some_and(|turret| turret.slots[1] == Some(ItemStack::new(ItemId::Ammo, 3)))
+                && guest_inventory(c).is_some_and(|inv| inv.slots[0].is_none())
+        },
+    );
+
+    client_app
+        .world_mut()
+        .write_message(PlayerAction::MoveItem {
+            from: WEAPON_SLOT_BASE as u8 + 1,
+            to: TURRET_WEAPON_INDEX as u8,
+            amount: 1,
+        });
+    pump_until(&mut server_app, &mut client_app, "weapon swap", |_, c| {
+        guest_turret(c).is_some_and(|turret| turret.weapon.kind == WeaponKind::SmgKrissVector)
+            && guest_inventory(c)
+                .is_some_and(|inv| inv.weapons[1].map(|w| w.kind) == Some(WeaponKind::RifleAutoG36))
+    });
 }

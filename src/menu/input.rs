@@ -12,7 +12,6 @@ use super::{
     page_fields, pop_field_char, push_field_char,
 };
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn menu_keyboard_input(
     keys: Res<ButtonInput<KeyCode>>,
     mut keyboard: MessageReader<KeyboardInput>,
@@ -94,7 +93,6 @@ pub(super) fn menu_keyboard_input(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn menu_mouse_input(
     mut cursor_moved: MessageReader<CursorMoved>,
     mut state: ResMut<MenuState>,
@@ -198,7 +196,6 @@ fn submit_focused_page(
     );
 }
 
-#[allow(clippy::too_many_arguments)]
 fn apply_action(
     action: MenuAction,
     state: &mut MenuState,

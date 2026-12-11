@@ -1,6 +1,6 @@
 use super::{
-    AA12_MAG_SIZE, G36_MAG_SIZE, KRISS_VECTOR_MAG_SIZE, Weapon, WeaponKind, shot_spread,
-    triangular_spread,
+    AA12_MAG_SIZE, G36_MAG_SIZE, KRISS_VECTOR_MAG_SIZE, Weapon, WeaponItem, WeaponKind,
+    shot_spread, triangular_spread,
 };
 
 #[test]
@@ -33,38 +33,33 @@ fn shotgun_spread_is_uniform_across_its_wider_cone() {
 }
 
 #[test]
-fn switching_weapons_preserves_each_magazine() {
-    let mut weapon = Weapon::rifle_auto_g36();
-    assert_eq!(weapon.mag_size, G36_MAG_SIZE);
-    assert_eq!(weapon.mag, G36_MAG_SIZE);
-    assert_eq!(weapon.penetration, 2);
-    assert_eq!(weapon.knockback, 180.0);
+fn equipping_sets_each_weapons_stats_and_keeps_its_magazine() {
+    let rifle = Weapon::equipped(WeaponItem {
+        kind: WeaponKind::RifleAutoG36,
+        mag: 11,
+    });
+    assert_eq!((rifle.mag, rifle.mag_size), (11, G36_MAG_SIZE));
+    assert_eq!(rifle.penetration, 2);
+    assert_eq!(rifle.knockback, 180.0);
+    assert_eq!(rifle.item().mag, 11);
 
-    weapon.mag = 11;
-    weapon.switch_to(WeaponKind::RifleAutoAa12);
-    assert_eq!(weapon.mag_size, AA12_MAG_SIZE);
-    assert_eq!(weapon.mag, AA12_MAG_SIZE);
-    assert_eq!(weapon.pellet_count, 10);
-    assert_eq!(weapon.range, 360.0);
-    assert_eq!(weapon.penetration, 0);
-    assert_eq!(weapon.knockback, 28.0);
+    let shotgun = Weapon::equipped(WeaponItem::full(WeaponKind::RifleAutoAa12));
+    assert_eq!(
+        (shotgun.mag, shotgun.mag_size),
+        (AA12_MAG_SIZE, AA12_MAG_SIZE)
+    );
+    assert_eq!(shotgun.pellet_count, 10);
+    assert_eq!(shotgun.range, 360.0);
+    assert_eq!(shotgun.penetration, 0);
 
-    weapon.mag = 3;
-    weapon.switch_to(WeaponKind::RifleAutoG36);
-    assert_eq!(weapon.mag, 11);
-
-    weapon.switch_to(WeaponKind::RifleAutoAa12);
-    assert_eq!(weapon.mag, 3);
-
-    weapon.switch_to(WeaponKind::SmgKrissVector);
-    assert_eq!(weapon.mag_size, KRISS_VECTOR_MAG_SIZE);
-    assert_eq!(weapon.mag, KRISS_VECTOR_MAG_SIZE);
-    assert_eq!(weapon.fire_interval, 0.055);
-    assert_eq!(weapon.spread, 0.18);
-    assert_eq!(weapon.penetration, 1);
-    assert_eq!(weapon.knockback, 100.0);
-    weapon.mag = 9;
-    weapon.switch_to(WeaponKind::RifleAutoG36);
-    weapon.switch_to(WeaponKind::SmgKrissVector);
-    assert_eq!(weapon.mag, 9);
+    let smg = Weapon::equipped(WeaponItem {
+        kind: WeaponKind::SmgKrissVector,
+        mag: 999,
+    });
+    assert_eq!(
+        smg.mag, KRISS_VECTOR_MAG_SIZE,
+        "a tár nem lehet a méreténél nagyobb"
+    );
+    assert_eq!(smg.fire_interval, 0.055);
+    assert_eq!(smg.spread, 0.18);
 }

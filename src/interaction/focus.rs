@@ -1,6 +1,6 @@
 use bevy::prelude::*;
 
-use super::INTERACT_RADIUS;
+use super::{INTERACT_RADIUS, nearest_within};
 use crate::combat::{Dead, Health};
 use crate::net::DisconnectedPlayer;
 use crate::player::{Player, PlayerOwner};
@@ -17,11 +17,7 @@ pub(super) fn closest_in_reach<T>(
     origin: Vec2,
     candidates: impl Iterator<Item = (T, Vec2)>,
 ) -> Option<T> {
-    candidates
-        .map(|(item, position)| (item, origin.distance_squared(position)))
-        .filter(|(_, distance_squared)| *distance_squared <= INTERACT_RADIUS * INTERACT_RADIUS)
-        .min_by(|left, right| left.1.total_cmp(&right.1))
-        .map(|(item, _)| item)
+    nearest_within(origin, INTERACT_RADIUS, candidates)
 }
 
 /// A partner is worth approaching when hurt or downed, unless they have left the match.
@@ -29,7 +25,6 @@ pub(super) fn needs_help(health: &Health, down: bool, disconnected: bool) -> boo
     !disconnected && (down || !health.is_full())
 }
 
-#[allow(clippy::type_complexity)]
 pub(super) fn update_interaction_focus(
     session: Res<SessionState>,
     mut focus: ResMut<InteractionFocus>,

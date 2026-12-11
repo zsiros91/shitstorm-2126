@@ -50,7 +50,6 @@ pub struct GameAssets {
 
     // fx ---------------------------------------------------------------
     pub bullet: Handle<Image>,
-    pub tracer: Handle<Image>,
     pub muzzle_flash: Handle<Image>,
     pub casing: Handle<Image>,
     pub dust_puff: Handle<Image>,
@@ -62,8 +61,6 @@ pub struct GameAssets {
 
     // hud --------------------------------------------------------------
     pub ui_panel: Handle<Image>,
-    pub ui_slot: Handle<Image>,
-    pub ui_slot_hover: Handle<Image>,
     pub icon_health: Handle<Image>,
     pub icon_stamina: Handle<Image>,
     pub icon_ammo: Handle<Image>,
@@ -213,7 +210,6 @@ impl FromWorld for GameAssets {
             monster_body_atlas,
 
             bullet: load("sprites/bullet.png"),
-            tracer: load("sprites/tracer.png"),
             muzzle_flash: load("sprites/muzzle_flash.png"),
             casing: load("sprites/casing.png"),
             dust_puff: load("sprites/dust_puff.png"),
@@ -224,8 +220,6 @@ impl FromWorld for GameAssets {
             hit_marker: load("sprites/hit_marker.png"),
 
             ui_panel: load("sprites/ui_panel.png"),
-            ui_slot: load("sprites/ui_slot.png"),
-            ui_slot_hover: load("sprites/ui_slot_hover.png"),
             icon_health: load("sprites/icon_health.png"),
             icon_stamina: load("sprites/icon_stamina.png"),
             icon_ammo: load("sprites/icon_ammo.png"),

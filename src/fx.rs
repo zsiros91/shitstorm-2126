@@ -1,16 +1,10 @@
-use bevy::camera::visibility::RenderLayers;
-use bevy::camera::{ClearColorConfig, RenderTarget};
 use bevy::prelude::*;
-use bevy::render::render_resource::TextureFormat;
 use serde::{Deserialize, Serialize};
 
 use crate::arena::{Z_BRIGHT, Z_DECAL};
 use crate::assets::GameAssets;
-use crate::camera::OffscreenRenderCamera;
 use crate::combat::{BlastDetonated, EnemyKilled};
 use crate::states::{GameSet, GameState, gameplay_active};
-
-const TRACER_RENDER_SIZE: u32 = 64;
 
 #[derive(Resource, Default)]
 pub struct ScreenShake {
@@ -473,78 +467,6 @@ pub fn spawn_dust(commands: &mut Commands, assets: &GameAssets, position: Vec2) 
         },
         DespawnOnExit(GameState::Playing),
     ));
-}
-
-pub fn spawn_tracer(
-    commands: &mut Commands,
-    images: &mut Assets<Image>,
-    assets: &GameAssets,
-    start: Vec2,
-    end: Vec2,
-    color: Color,
-    width: f32,
-    life: f32,
-) {
-    let delta = end - start;
-    let length = delta.length();
-    if length < 1.0 {
-        return;
-    }
-    let angle = delta.y.atan2(delta.x);
-    let mid = (start + end) * 0.5;
-    let target = images.add(Image::new_target_texture(
-        TRACER_RENDER_SIZE,
-        TRACER_RENDER_SIZE,
-        TextureFormat::Rgba8UnormSrgb,
-        None,
-    ));
-
-    let tracer = commands
-        .spawn((
-            Sprite {
-                image: target.clone(),
-                custom_size: Some(Vec2::splat(TRACER_RENDER_SIZE as f32)),
-                color,
-                ..default()
-            },
-            Transform::from_xyz(mid.x, mid.y, Z_BRIGHT + 1.0),
-            FadeOut {
-                timer: life,
-                duration: life,
-            },
-            DespawnOnExit(GameState::Playing),
-        ))
-        .id();
-
-    let render_layer = RenderLayers::from_layers(&[tracer.index_u32() as usize + 2]);
-    commands.entity(tracer).with_children(|parent| {
-        parent.spawn((
-            Sprite {
-                image: assets.tracer.clone(),
-                custom_size: Some(Vec2::new(length, width)),
-                ..default()
-            },
-            Transform::from_xyz(0.0, 0.0, 0.1).with_rotation(Quat::from_rotation_z(angle)),
-            render_layer.clone(),
-        ));
-        parent.spawn((
-            Camera2d,
-            Camera {
-                order: -1,
-                clear_color: ClearColorConfig::Custom(Color::srgba(0.0, 0.0, 0.0, 0.0)),
-                ..default()
-            },
-            RenderTarget::Image(target.into()),
-            Projection::Orthographic(OrthographicProjection {
-                scale: 1.0,
-                ..OrthographicProjection::default_2d()
-            }),
-            Transform::from_xyz(0.0, 0.0, 100.0),
-            Msaa::Off,
-            render_layer,
-            OffscreenRenderCamera,
-        ));
-    });
 }
 
 pub fn spawn_casing(

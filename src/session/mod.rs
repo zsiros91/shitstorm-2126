@@ -244,6 +244,19 @@ pub enum PlayerAction {
     Reload,
     SwitchWeapon(u8),
     PlaceTurret,
+    /// Tárgyfelvétel kérése (Q); a host dönti el, mit vesz fel.
+    Pickup,
+    /// Inventory: `amount` darab áthelyezése a `from` slotból a `to` slotba.
+    MoveItem {
+        from: u8,
+        to: u8,
+        amount: u8,
+    },
+    /// Inventory: `amount` darab eldobása a `slot` slotból a világba.
+    DropItem {
+        slot: u8,
+        amount: u8,
+    },
 }
 
 #[derive(Message, Clone, Copy, Debug)]

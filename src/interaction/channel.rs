@@ -1,6 +1,8 @@
 use bevy::prelude::*;
 
 use super::InteractKind;
+use crate::turret::TURRET_BATTERY_MAX;
+use crate::turret_inventory::{AMMO_TARGET_BOXES, BATTERY_ITEM_CHARGE};
 
 /// Share of a target's maximum restored by one completed step.
 pub(super) const STEP_FRACTION: f32 = 0.15;
@@ -33,12 +35,19 @@ impl Rule {
 
 impl Job {
     /// Step lengths are tuned so filling an empty target takes about as long as the
-    /// old continuous rates did.
+    /// old continuous rates did. A step is one item for repair, battery and ammo: the
+    /// step size is the share of the target that one item is worth.
     pub(super) fn rule(self) -> Rule {
         match self {
             Self::Service(InteractKind::Repair, _) => Rule::stepped(0.7),
-            Self::Service(InteractKind::Recharge, _) => Rule::stepped(0.4),
-            Self::Service(InteractKind::Reload, _) => Rule::stepped(0.3),
+            Self::Service(InteractKind::Recharge, _) => Rule {
+                step: BATTERY_ITEM_CHARGE / TURRET_BATTERY_MAX,
+                tick_seconds: 0.4,
+            },
+            Self::Service(InteractKind::Reload, _) => Rule {
+                step: 1.0 / AMMO_TARGET_BOXES as f32,
+                tick_seconds: 0.3,
+            },
             Self::Service(InteractKind::Heal, _) | Self::HealPartner(_) | Self::SelfHeal => {
                 Rule::stepped(0.75)
             }

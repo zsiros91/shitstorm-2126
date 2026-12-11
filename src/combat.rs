@@ -15,6 +15,7 @@ use crate::session::{
 use crate::spatial::SpatialGrid;
 use crate::states::{GameSet, GameState, Paused};
 use crate::turret::Turret;
+use crate::turret_inventory::{TurretInventory, spawn_loot};
 
 const BLAST_EXPLOSION_RADIUS: f32 = 32.0;
 pub const BULLET_SPRITE_SIZE: Vec2 = Vec2::new(20.0, 3.5);
@@ -322,10 +323,10 @@ pub fn bullet_collision(
                         half + Vec2::splat(bullet.radius),
                     ),
                 };
-                if let Some(hit_t) = hit_t {
-                    if nearest_obstacle.map_or(true, |nearest| hit_t < nearest) {
-                        nearest_obstacle = Some(hit_t);
-                    }
+                if let Some(hit_t) = hit_t
+                    && nearest_obstacle.is_none_or(|nearest| hit_t < nearest)
+                {
+                    nearest_obstacle = Some(hit_t);
                 }
             });
 
@@ -384,14 +385,13 @@ pub fn bullet_collision(
                             target.position,
                             Hurtbox(target.collider),
                             bullet.radius,
-                        ) {
-                            if let Some(entity) = target.entity {
-                                consider_projectile_target(
-                                    &mut nearest_target,
-                                    hit_t,
-                                    ProjectileTarget::Damageable(entity),
-                                );
-                            }
+                        ) && let Some(entity) = target.entity
+                        {
+                            consider_projectile_target(
+                                &mut nearest_target,
+                                hit_t,
+                                ProjectileTarget::Damageable(entity),
+                            );
                         }
                     });
                 spatial_index
@@ -545,7 +545,7 @@ fn consider_projectile_target(
     hit_t: f32,
     target: ProjectileTarget,
 ) {
-    if nearest.map_or(true, |(nearest_t, _)| hit_t < nearest_t) {
+    if nearest.is_none_or(|(nearest_t, _)| hit_t < nearest_t) {
         *nearest = Some((hit_t, target));
     }
 }
@@ -620,7 +620,7 @@ fn segment_hurtbox_toi(
 }
 
 fn target_precedes_obstacle(target_t: f32, obstacle_t: Option<f32>) -> bool {
-    obstacle_t.map_or(true, |obstacle_t| target_t < obstacle_t)
+    obstacle_t.is_none_or(|obstacle_t| target_t < obstacle_t)
 }
 
 #[cfg(test)]
@@ -639,6 +639,7 @@ fn apply_damage(
         Option<&Player>,
         Option<&PlayerOwner>,
         Option<&Turret>,
+        Option<&TurretInventory>,
         Option<&Dead>,
     )>,
     mut killed: MessageWriter<EnemyKilled>,
@@ -648,8 +649,17 @@ fn apply_damage(
     debug: Option<Res<DebugFlags>>,
 ) {
     for message in damage_messages.read() {
-        let Ok((mut health, mut flash, transform, enemy, player, owner, turret, dead)) =
-            healths.get_mut(message.target)
+        let Ok((
+            mut health,
+            mut flash,
+            transform,
+            enemy,
+            player,
+            owner,
+            turret,
+            turret_inventory,
+            dead,
+        )) = healths.get_mut(message.target)
         else {
             continue;
         };
@@ -697,6 +707,9 @@ fn apply_damage(
             shake.add(0.15);
             fx.add(FxEvent::burst(position, color, 12, 190.0, 5.0));
             fx.add(FxEvent::shake(0.15));
+            if let Some(inventory) = turret_inventory {
+                spawn_loot(&mut commands, position, inventory);
+            }
             commands.entity(message.target).despawn();
         } else {
             commands.entity(message.target).despawn();
