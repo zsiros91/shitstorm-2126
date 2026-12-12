@@ -9,7 +9,7 @@ use bevy::prelude::*;
 use bevy_replicon::prelude::{SendTargets, ToClients};
 use serde::{Deserialize, Serialize};
 
-use crate::items::{ItemDefs, ItemId, ItemStack, add_to_slots, count_in, remove_one};
+use crate::items::{AmmoCaliber, ItemDefs, ItemId, ItemStack, add_to_slots, count_in, remove_one};
 use crate::session::PlayerSlot;
 use crate::weapon::WeaponItem;
 
@@ -76,6 +76,8 @@ pub(crate) struct Inventory {
     pub weapons: [Option<WeaponItem>; WEAPON_SLOTS],
     /// A kézben lévő fegyver slotja (0 vagy 1).
     pub active_weapon: u8,
+    /// Rounds already taken out of an ammo box for a partial reload, per caliber.
+    pub loose_ammo: [u32; AmmoCaliber::COUNT],
 }
 
 impl Inventory {
@@ -186,6 +188,31 @@ impl Inventory {
     /// Hány db van az adott tárgyból a rácsban.
     pub(crate) fn count(&self, id: ItemId) -> u32 {
         count_in(&self.slots, id)
+    }
+
+    /// All rounds of the given caliber available for weapon reloads.
+    pub(crate) fn ammo_reserve(&self, caliber: AmmoCaliber) -> u32 {
+        self.loose_ammo[caliber.index()] + self.count(caliber.item_id()) * caliber.rounds_per_box()
+    }
+
+    /// Takes up to `requested` rounds of the given caliber from the loose reserve,
+    /// then from its ammo boxes. A partially used box leaves its remaining rounds
+    /// in that caliber's loose reserve.
+    pub(crate) fn take_ammo_rounds(&mut self, caliber: AmmoCaliber, requested: u32) -> u32 {
+        let index = caliber.index();
+        let rounds_per_box = caliber.rounds_per_box();
+        let from_loose = requested.min(self.loose_ammo[index]);
+        self.loose_ammo[index] -= from_loose;
+
+        let mut loaded = from_loose;
+        let mut missing = requested - from_loose;
+        while missing > 0 && self.remove_one(caliber.item_id()) {
+            let used = missing.min(rounds_per_box);
+            loaded += used;
+            self.loose_ammo[index] += rounds_per_box - used;
+            missing -= used;
+        }
+        loaded
     }
 
     /// Elvesz egyet az adott tárgyból. `false`, ha nincs belőle.

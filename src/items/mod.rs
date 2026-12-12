@@ -15,7 +15,7 @@ use crate::session::authority_active;
 use crate::states::GameState;
 use crate::weapon::WeaponItem;
 
-pub(crate) use defs::{ItemDefs, ItemId, ItemStack};
+pub(crate) use defs::{AmmoCaliber, ItemDefs, ItemId, ItemStack};
 pub(crate) use drop::{MAX_DROPPED_ITEMS, drop_position, merge_target, oldest_dropped_to_evict};
 pub(crate) use icons::ItemIcons;
 pub(crate) use scatter::{ItemSeed, blocked_by_statics};

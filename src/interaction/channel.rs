@@ -1,10 +1,15 @@
 use bevy::prelude::*;
 
 use super::InteractKind;
-use crate::turret::{BATTERY_ITEM_CHARGE, ROUNDS_PER_AMMO, TURRET_AMMO_MAX, TURRET_BATTERY_MAX};
+use crate::turret::{
+    BATTERY_ITEM_CHARGE, TURRET_AMMO_MAX, TURRET_BATTERY_MAX, TURRET_ROUNDS_PER_BOX,
+};
 
-/// Share of a target's maximum restored by one completed step.
-pub(super) const STEP_FRACTION: f32 = 0.15;
+/// Share of a turret's maximum restored by one repair step.
+const REPAIR_STEP_FRACTION: f32 = 0.15;
+/// Share of a player's maximum restored by one healing step.
+const HEAL_STEP_FRACTION: f32 = 0.30;
+const HEAL_STEP_SECONDS: f32 = 1.5;
 const REVIVE_SECONDS: f32 = 2.0;
 
 /// What a held interaction is working on.
@@ -24,31 +29,28 @@ pub(super) struct Rule {
 }
 
 impl Rule {
-    const fn stepped(tick_seconds: f32) -> Self {
-        Self {
-            step: STEP_FRACTION,
-            tick_seconds,
-        }
+    const fn stepped(step: f32, tick_seconds: f32) -> Self {
+        Self { step, tick_seconds }
     }
 }
 
 impl Job {
     /// Step lengths are tuned so filling an empty target takes about as long as the
-    /// old continuous rates did. A step is one item for repair, battery and ammo: the
-    /// step size is the share of the target that one item is worth.
+    /// old continuous rates did. A step is one item for repair, battery, ammo and
+    /// healing: the step size is the share of the target that one item is worth.
     pub(super) fn rule(self) -> Rule {
         match self {
-            Self::Service(InteractKind::Repair, _) => Rule::stepped(0.7),
+            Self::Service(InteractKind::Repair, _) => Rule::stepped(REPAIR_STEP_FRACTION, 0.7),
             Self::Service(InteractKind::Recharge, _) => Rule {
                 step: BATTERY_ITEM_CHARGE / TURRET_BATTERY_MAX,
                 tick_seconds: 0.4,
             },
             Self::Service(InteractKind::Reload, _) => Rule {
-                step: ROUNDS_PER_AMMO as f32 / TURRET_AMMO_MAX as f32,
+                step: TURRET_ROUNDS_PER_BOX as f32 / TURRET_AMMO_MAX as f32,
                 tick_seconds: 0.3,
             },
             Self::Service(InteractKind::Heal, _) | Self::HealPartner(_) | Self::SelfHeal => {
-                Rule::stepped(0.75)
+                Rule::stepped(HEAL_STEP_FRACTION, HEAL_STEP_SECONDS)
             }
             Self::Revive(_) => Rule {
                 step: 1.0,
@@ -72,7 +74,7 @@ struct Active {
 /// Host-side state of the interaction a player is currently holding.
 ///
 /// Work is granted in discrete steps: each step finishes after its tick time and
-/// restores [`STEP_FRACTION`] of the target. Releasing the key, leaving reach or
+/// restores its rule's share of the target. Releasing the key, leaving reach or
 /// switching target throws the unfinished step away.
 #[derive(Component, Default)]
 pub(crate) struct Channel {

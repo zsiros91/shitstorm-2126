@@ -2,6 +2,7 @@ use bevy::prelude::*;
 use rand::SeedableRng;
 use rand::rngs::StdRng;
 
+use super::AmmoCaliber;
 use super::ItemDefs;
 use super::ItemId;
 use super::ItemStack;
@@ -143,6 +144,30 @@ fn stack_sizes_respect_the_table_and_the_item_limits() {
 }
 
 #[test]
+fn every_caliber_spawns_equally_and_has_its_own_definition() {
+    let defs = ItemDefs::default();
+
+    for caliber in AmmoCaliber::ALL {
+        let entry = SPAWN_TABLE
+            .iter()
+            .find(|entry| entry.id == caliber.item_id())
+            .expect("every caliber is in the spawn table");
+        assert_eq!(entry.weight, 10);
+        assert_eq!((entry.min_count, entry.max_count), (1, 2));
+
+        let def = defs
+            .get(caliber.item_id())
+            .expect("every caliber has a def");
+        assert_eq!(def.name, caliber.label());
+        assert_eq!(def.max_stack, 8);
+    }
+
+    assert_eq!(AmmoCaliber::Rifle556.rounds_per_box(), 30);
+    assert_eq!(AmmoCaliber::Pistol45.rounds_per_box(), 30);
+    assert_eq!(AmmoCaliber::Shotgun12.rounds_per_box(), 20);
+}
+
+#[test]
 fn common_items_are_more_frequent_than_rare_ones() {
     let mut scrap = 0;
     let mut medkits = 0;
@@ -151,7 +176,7 @@ fn common_items_are_more_frequent_than_rare_ones() {
             match stack.id {
                 ItemId::MetalScrap => scrap += 1,
                 ItemId::Medkit => medkits += 1,
-                ItemId::Battery | ItemId::Ammo => {}
+                ItemId::Battery | ItemId::Ammo556 | ItemId::Ammo45Acp | ItemId::Ammo12Gauge => {}
             }
         }
     }

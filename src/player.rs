@@ -14,6 +14,7 @@ use crate::fx::{FxEvent, FxOutbox, spawn_dust};
 use crate::healthbar::spawn_partner_health_bar;
 use crate::interaction::InteractIntent;
 use crate::inventory::{Inventory, InventoryOpen};
+use crate::items::{ItemDefs, ItemId, ItemStack};
 use crate::net::DisconnectedPlayer;
 use crate::session::{
     InputAck, PlayerAction, PlayerSlot, SessionRole, SessionState, SlotAction, authority_active,
@@ -24,6 +25,11 @@ use crate::weapon::{Weapon, WeaponItem, WeaponKind, WeaponState};
 
 /// Every player starts a match with these, the first one in hand.
 const STARTING_WEAPONS: [WeaponKind; 2] = [WeaponKind::RifleAutoG36, WeaponKind::SmgKrissVector];
+const STARTING_ITEMS: [(ItemId, u32); 3] = [
+    (ItemId::Medkit, 5),
+    (ItemId::Ammo556, 10),
+    (ItemId::Ammo45Acp, 10),
+];
 
 const PLAYER_BODY_RADIUS: f32 = 5.0;
 /// Area around a moving player searched for static colliders. A single step covers at
@@ -231,6 +237,7 @@ fn spawn_players(
     mut commands: Commands,
     assets: Res<GameAssets>,
     session: Res<SessionState>,
+    defs: Res<ItemDefs>,
     players: Query<&PlayerOwner>,
 ) {
     let slots: &[PlayerSlot] = match session.role {
@@ -241,7 +248,7 @@ fn spawn_players(
 
     for &slot in slots {
         if !players.iter().any(|owner| owner.0 == slot) {
-            spawn_player(&mut commands, &assets, slot, session.local_slot);
+            spawn_player(&mut commands, &assets, &defs, slot, session.local_slot);
         }
     }
 }
@@ -250,6 +257,7 @@ fn spawn_rejoined_client(
     mut commands: Commands,
     assets: Res<GameAssets>,
     session: Res<SessionState>,
+    defs: Res<ItemDefs>,
     players: Query<&PlayerOwner>,
 ) {
     let client_is_expected = session
@@ -260,21 +268,32 @@ fn spawn_rejoined_client(
         spawn_player(
             &mut commands,
             &assets,
+            &defs,
             PlayerSlot::Client,
             session.local_slot,
         );
     }
 }
 
+fn starting_inventory(defs: &ItemDefs) -> Inventory {
+    let mut inventory =
+        Inventory::with_weapons(STARTING_WEAPONS.map(|kind| Some(WeaponItem::full(kind))));
+    for (id, count) in STARTING_ITEMS {
+        let rest = inventory.try_add(ItemStack::new(id, count), defs);
+        debug_assert!(rest.is_none(), "the starting inventory always has room");
+    }
+    inventory
+}
+
 fn spawn_player(
     commands: &mut Commands,
     assets: &GameAssets,
+    defs: &ItemDefs,
     slot: PlayerSlot,
     local_slot: PlayerSlot,
 ) {
     let position = PLAYER_SPAWNS[slot as usize];
-    let loadout =
-        Inventory::with_weapons(STARTING_WEAPONS.map(|kind| Some(WeaponItem::full(kind))));
+    let loadout = starting_inventory(defs);
     let Some(in_hand) = loadout.active() else {
         return;
     };

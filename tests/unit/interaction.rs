@@ -12,7 +12,7 @@ use crate::combat::{Dead, Health};
 use crate::inventory::Inventory;
 use crate::items::{ItemDefs, ItemId, ItemStack};
 use crate::player::{MoveIntent, Player};
-use crate::turret::{Battery, ROUNDS_PER_AMMO, TURRET_AMMO_MAX, Turret, TurretState};
+use crate::turret::{Battery, TURRET_AMMO_MAX, TURRET_ROUNDS_PER_BOX, Turret, TurretState};
 
 fn app_with_quarter_second_frames() -> App {
     let mut app = App::new();
@@ -133,13 +133,13 @@ fn partners_need_help_when_hurt_or_down_but_not_after_leaving() {
 }
 
 #[test]
-fn a_step_restores_fifteen_percent_only_when_its_time_is_up() {
+fn a_heal_step_restores_thirty_percent_only_when_its_time_is_up() {
     let job = Job::SelfHeal;
     let mut channel = Channel::default();
 
-    assert_eq!(channel.advance(job, job.rule(), 0.5, 0.5), 0.0);
+    assert_eq!(channel.advance(job, job.rule(), 0.5, 1.2), 0.0);
     assert_eq!(channel.advance(job, job.rule(), 0.5, 0.2), 0.0);
-    assert_eq!(channel.advance(job, job.rule(), 0.5, 0.1), 0.15);
+    assert_eq!(channel.advance(job, job.rule(), 0.5, 0.1), 0.30);
 }
 
 #[test]
@@ -147,7 +147,7 @@ fn the_last_step_is_partial_and_proportionally_shorter() {
     let job = Job::SelfHeal;
     let mut channel = Channel::default();
 
-    // A full step takes 0.75s, so the remaining 5% takes a third of that.
+    // A full 30% step takes 1.5s, so the remaining 5% takes a sixth of that.
     assert_eq!(channel.advance(job, job.rule(), 0.05, 0.2), 0.0);
     let restored = channel.advance(job, job.rule(), 0.05, 0.1);
     assert!((restored - 0.05).abs() < 1e-6);
@@ -198,7 +198,7 @@ fn holding_a_key_next_to_a_turret_services_it_in_steps_using_the_players_items()
     let turret = spawn_turret(&mut app, 20.0);
     give(&mut app, player, ItemId::MetalScrap, 5);
     give(&mut app, player, ItemId::Battery, 3);
-    give(&mut app, player, ItemId::Ammo, 4);
+    give(&mut app, player, ItemId::Ammo556, 4);
 
     frames(&mut app, 5);
     let repaired = app.world().get::<Health>(turret).unwrap().current;
@@ -223,10 +223,10 @@ fn holding_a_key_next_to_a_turret_services_it_in_steps_using_the_players_items()
     let state = app.world().get::<TurretState>(turret).unwrap();
     assert_eq!(
         state.ammo,
-        4 * ROUNDS_PER_AMMO,
+        4 * TURRET_ROUNDS_PER_BOX,
         "négy doboz a turretbe kerül"
     );
-    assert_eq!(carried(&app, player, ItemId::Ammo), 0);
+    assert_eq!(carried(&app, player, ItemId::Ammo556), 0);
 }
 
 #[test]
@@ -256,13 +256,28 @@ fn reload_consumes_ammo_boxes_from_the_player_and_stops_at_the_cap() {
     let mut app = app_with_quarter_second_frames();
     let player = spawn_player(&mut app, Some(InteractKind::Reload), 100.0, 0.0);
     let turret = spawn_turret(&mut app, 20.0);
-    give(&mut app, player, ItemId::Ammo, 8);
+    give(&mut app, player, ItemId::Ammo556, 8);
 
     frames(&mut app, 20);
 
     let state = app.world().get::<TurretState>(turret).unwrap();
     assert_eq!(state.ammo, TURRET_AMMO_MAX);
-    assert_eq!(carried(&app, player, ItemId::Ammo), 0);
+    assert_eq!(carried(&app, player, ItemId::Ammo556), 0);
+}
+
+#[test]
+fn turret_reload_ignores_other_ammo_calibers() {
+    let mut app = app_with_quarter_second_frames();
+    let player = spawn_player(&mut app, Some(InteractKind::Reload), 100.0, 0.0);
+    let turret = spawn_turret(&mut app, 20.0);
+    give(&mut app, player, ItemId::Ammo45Acp, 4);
+    give(&mut app, player, ItemId::Ammo12Gauge, 4);
+
+    frames(&mut app, 20);
+
+    assert_eq!(app.world().get::<TurretState>(turret).unwrap().ammo, 0);
+    assert_eq!(carried(&app, player, ItemId::Ammo45Acp), 4);
+    assert_eq!(carried(&app, player, ItemId::Ammo12Gauge), 4);
 }
 
 #[test]
@@ -311,11 +326,18 @@ fn heal_prefers_an_injured_partner_over_self_healing() {
     let mut app = app_with_quarter_second_frames();
     let healer = spawn_player(&mut app, Some(InteractKind::Heal), 60.0, 0.0);
     let partner = spawn_player(&mut app, None, 30.0, 20.0);
+    give(&mut app, healer, ItemId::Medkit, 2);
 
-    frames(&mut app, 6);
+    frames(&mut app, 7);
 
-    assert!(app.world().get::<Health>(partner).unwrap().current > 30.0);
+    let healed = app.world().get::<Health>(partner).unwrap().current;
+    assert!((healed - 60.0).abs() < 1e-3, "one 30% step, got {healed}");
     assert_eq!(app.world().get::<Health>(healer).unwrap().current, 60.0);
+    assert_eq!(
+        carried(&app, healer, ItemId::Medkit),
+        1,
+        "a heal step uses one medkit"
+    );
 }
 
 #[test]
@@ -323,18 +345,22 @@ fn heal_without_a_partner_in_reach_heals_the_player_themselves() {
     let mut app = app_with_quarter_second_frames();
     let player = spawn_player(&mut app, Some(InteractKind::Heal), 60.0, 0.0);
     spawn_player(&mut app, None, 30.0, INTERACT_RADIUS + 50.0);
+    give(&mut app, player, ItemId::Medkit, 2);
 
-    frames(&mut app, 6);
+    frames(&mut app, 7);
 
-    assert!(app.world().get::<Health>(player).unwrap().current > 60.0);
+    let healed = app.world().get::<Health>(player).unwrap().current;
+    assert!((healed - 90.0).abs() < 1e-3, "one 30% step, got {healed}");
+    assert_eq!(carried(&app, player, ItemId::Medkit), 1);
 }
 
 #[test]
 fn holding_heal_next_to_a_downed_partner_revives_them() {
     let mut app = app_with_quarter_second_frames();
-    spawn_player(&mut app, Some(InteractKind::Heal), 100.0, 0.0);
+    let healer = spawn_player(&mut app, Some(InteractKind::Heal), 100.0, 0.0);
     let downed = spawn_player(&mut app, None, 0.0, 20.0);
     app.world_mut().entity_mut(downed).insert(Dead);
+    give(&mut app, healer, ItemId::Medkit, 3);
 
     frames(&mut app, 1);
     assert!(app.world().get::<Dead>(downed).is_some(), "not yet");
@@ -342,8 +368,68 @@ fn holding_heal_next_to_a_downed_partner_revives_them() {
     frames(&mut app, 12);
 
     assert!(app.world().get::<Dead>(downed).is_none());
+    assert!((app.world().get::<Health>(downed).unwrap().current - 40.0).abs() < 1e-3);
+    assert_eq!(
+        carried(&app, healer, ItemId::Medkit),
+        2,
+        "the revive uses one medkit"
+    );
+
     // Holding the key on after the revive keeps healing them.
-    assert!(app.world().get::<Health>(downed).unwrap().current >= 40.0);
+    frames(&mut app, 6);
+    let healed = app.world().get::<Health>(downed).unwrap().current;
+    assert!((healed - 70.0).abs() < 1e-3, "one 30% step, got {healed}");
+    assert_eq!(
+        carried(&app, healer, ItemId::Medkit),
+        1,
+        "the first heal step uses another medkit"
+    );
+}
+
+#[test]
+fn healing_and_reviving_need_a_medkit() {
+    let mut app = app_with_quarter_second_frames();
+    let healer = spawn_player(&mut app, Some(InteractKind::Heal), 100.0, 0.0);
+    let partner = spawn_player(&mut app, None, 30.0, 20.0);
+
+    frames(&mut app, 10);
+
+    assert_eq!(app.world().get::<Health>(partner).unwrap().current, 30.0);
+    assert_eq!(app.world().get::<InteractProgress>(healer).unwrap().0, 0);
+
+    app.world_mut().entity_mut(partner).insert(Dead);
+    frames(&mut app, 10);
+
+    assert!(app.world().get::<Dead>(partner).is_some());
+    assert_eq!(app.world().get::<Health>(partner).unwrap().current, 30.0);
+    assert_eq!(app.world().get::<InteractProgress>(healer).unwrap().0, 0);
+}
+
+#[test]
+fn a_partial_heal_step_also_spends_a_medkit() {
+    let mut app = app_with_quarter_second_frames();
+    let player = spawn_player(&mut app, Some(InteractKind::Heal), 90.0, 0.0);
+    give(&mut app, player, ItemId::Medkit, 2);
+
+    frames(&mut app, 4);
+
+    assert!((app.world().get::<Health>(player).unwrap().current - 100.0).abs() < 1e-3);
+    assert_eq!(carried(&app, player, ItemId::Medkit), 1);
+}
+
+#[test]
+fn cancelling_a_heal_before_its_step_finishes_keeps_the_medkit() {
+    let mut app = app_with_quarter_second_frames();
+    let player = spawn_player(&mut app, Some(InteractKind::Heal), 60.0, 0.0);
+    give(&mut app, player, ItemId::Medkit, 1);
+
+    frames(&mut app, 1);
+    app.world_mut().get_mut::<InteractIntent>(player).unwrap().0 = None;
+    frames(&mut app, 1);
+
+    assert_eq!(app.world().get::<Health>(player).unwrap().current, 60.0);
+    assert_eq!(carried(&app, player, ItemId::Medkit), 1);
+    assert_eq!(app.world().get::<InteractProgress>(player).unwrap().0, 0);
 }
 
 #[test]
@@ -372,15 +458,17 @@ fn prompts_list_the_keys_that_work_and_what_is_missing() {
     // Sérült turret és üres lőszer, de a játékosnál nincs semmi: a hiányzó tárgyakat írja ki.
     assert_eq!(
         turret_prompt(&hurt, &full_battery, &empty_state, &carried),
-        "NEED SCRAP / AMMO"
+        "NEED SCRAP / 5.56 AMMO"
     );
 
     carried.try_add(ItemStack::new(ItemId::MetalScrap, 2), &defs);
-    carried.try_add(ItemStack::new(ItemId::Ammo, 1), &defs);
+    carried.try_add(ItemStack::new(ItemId::Ammo556, 1), &defs);
     assert_eq!(
         turret_prompt(&hurt, &full_battery, &empty_state, &carried),
-        "HOLD [E] REPAIR   [C] AMMO"
+        "HOLD [E] REPAIR   [C] 5.56"
     );
-    assert_eq!(partner_prompt(true), "HOLD [H] REVIVE");
-    assert_eq!(partner_prompt(false), "HOLD [H] HEAL");
+    assert_eq!(partner_prompt(true, true), "HOLD [H] REVIVE");
+    assert_eq!(partner_prompt(false, true), "HOLD [H] HEAL");
+    assert_eq!(partner_prompt(true, false), "NEED MEDKIT");
+    assert_eq!(partner_prompt(false, false), "NEED MEDKIT");
 }

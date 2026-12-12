@@ -28,8 +28,8 @@ executable. A packaged build therefore needs `assets/` beside the binary.
 | Q | Pick up the nearest item or weapon (outlined, with a `Q` prompt) |
 | Tab / I | Open or close the inventory (2 weapon slots + 6x5 slots) |
 | G | Inventory open: drop the hovered / selected stack or weapon (Shift+G: one item) |
-| E / B / C | Next to a turret: repair it / recharge its battery / refill its ammo (hold) |
-| H | Heal yourself; next to an injured partner heal them, next to a downed partner revive them (hold) |
+| E / B / C | Next to a turret: repair it / recharge its battery / refill its 5.56 ammo (hold) |
+| H | Heal yourself; next to an injured partner heal them, next to a downed partner revive them (hold; uses Medkits) |
 | Esc | Pause |
 | F10 | Toggle windowed / borderless fullscreen |
 | Q | Quit (while paused) |
@@ -62,12 +62,14 @@ If the host disconnects, the guest can retry or leave the lobby. While online,
 
 `src/items/` (definitions, ground items, scattering), `src/inventory/` (the 6x5 grid and
 its panel) and `src/pickup/` (nearest item, `Q`, outline, prompt, "inventory full"
-message). Forty items (metal scrap common, ammo and battery medium, medkit rare) are scattered
-per match on the host and replicated to the guest; a guest's `Q` goes to the host, which
-decides what is picked up. Stack limits live in `ItemDefs` (`src/items/defs.rs`).
+message). Forty items (metal scrap common, battery and the three ammo calibers medium,
+medkit rare) are scattered per match on the host and replicated to the guest; a guest's `Q`
+goes to the host, which decides what is picked up. The ammo calibers have equal spawn odds:
+5.56x45mm, .45 ACP and 12 gauge. Stack limits live in `ItemDefs` (`src/items/defs.rs`).
 Set `SHITSTORM_ITEM_SEED=<number>` for a reproducible layout. Item icons are generated
 placeholders (16x16); put the final art in `assets/sprites/item_medkit.png`,
-`item_battery.png`, `item_metal_scrap.png` and `item_ammo.png` and it is picked up automatically.
+`item_battery.png`, `item_metal_scrap.png`, `item_ammo_556.png`, `item_ammo_45acp.png`
+and `item_ammo_12gauge.png` and it is picked up automatically.
 `G` drops the stack under the cursor (or the selected slot) and `Shift+G` drops a single item.
 A dropped item merges into a matching, not-full stack lying next to it; at most 100 dropped
 items exist at once (the oldest disappears). Every 45 seconds the host tops the ground back
@@ -86,37 +88,44 @@ ground. Everything is host-authoritative (a guest's moves and drops go through t
 ### Weapons
 
 A player carries two weapons (`Inventory::weapons`, slot indices 30 and 31 after the grid)
-and fires the one in hand. Everyone starts with a G36 (in hand) and a Kriss Vector; an AA-12
-lies in the middle of each ruined building (`arena::weapon_spots`). `Q` on a weapon puts it
-in a free weapon slot, or swaps it for the weapon in hand, which is left where the new one
-was. The two weapon slots can be swapped by dragging; weapons cannot go into the grid. A
-weapon can be dropped like an item, except the last one. A weapon keeps the rounds in its
-magazine when switched, dropped or picked up. `src/weapon.rs::change_loadout` keeps the
-weapon in hand (`Weapon`) in step with the slots.
+and fires the one in hand. Everyone starts with a G36 (in hand), a Kriss Vector, 5 medkits,
+10 boxes of 5.56x45mm and 10 boxes of .45 ACP. An AA-12 lies in the middle of each ruined
+building (`arena::weapon_spots`). `Q` on a weapon puts it in a free weapon slot, or swaps it
+for the weapon in hand, which is left where the new one was. The two weapon slots can be
+swapped by dragging; weapons cannot go into the grid. A weapon can be dropped like an item,
+except the last one. A weapon keeps the rounds in its magazine when switched, dropped or
+picked up. Each weapon reloads only from its own caliber: the G36 uses 5.56x45mm, the Kriss
+Vector uses .45 ACP and the AA-12 uses 12 gauge. A 5.56 or .45 box holds 30 rounds; a 12
+gauge box holds 20 shells. Reloading draws the missing rounds from matching boxes, leaving
+partially used boxes as loose rounds, and the HUD reserve shows the active weapon's remaining
+inventory rounds. `src/weapon.rs::change_loadout` keeps the weapon in hand (`Weapon`) in step
+with the slots.
 
 ## Turrets, healing and revives
 
-Place a turret with `T`; it comes with a fixed G36 and eight ammo boxes (240 rounds). The
-turret picks the nearest enemy in range with line of sight, turns its head at a limited
-rate and fires using the G36's damage, fire rate, spread and pellet count, with its range
-capped by the turret's own maximum. Each shot consumes one round and some battery charge;
-an empty battery or ammo pool stops it until serviced. The count above the battery bar
-shows the remaining rounds.
+Place a turret with `T`; it comes with a fixed G36 and eight 5.56x45mm ammo boxes (240
+rounds). The turret picks the nearest enemy in range with line of sight, turns its head at
+a limited rate and fires using the G36's damage, fire rate, spread and pellet count, with
+its range capped by the turret's own maximum. Each shot consumes one round and some battery
+charge; an empty battery or ammo pool stops it until serviced.
 
 Hold `E` / `B` / `C` next to a turret to repair it, recharge its battery or refill its
-ammo using one scrap, battery or ammo box at a time from the player's inventory. Each
-battery item adds 25 charge and each ammo box adds 30 rounds, both capped at the turret's
-maximum; the holds stop when the turret is full. Destroyed turrets drop three stacks of
-two metal scrap.
+ammo using one scrap, battery or 5.56x45mm box at a time from the player's inventory. Other
+calibers do not feed a turret. Each battery item adds 25 charge and each 5.56 box adds 30
+rounds, both capped at the turret's maximum; the holds stop when the turret is full.
+Destroyed turrets drop three stacks of two metal scrap.
 
 Hold `H` to heal yourself, to heal an injured
-partner next to you, or to revive a downed partner. Repair and healing progress in steps
-of 15% of the target's maximum. The target's bar jumps and flashes when a step completes,
-while a grey bar over your head shows the progress of the whole hold. A revive is a single
-2 second hold and brings the partner back with 40% health. Releasing the key or walking
-out of reach cancels the unfinished step. A small prompt next to the target lists only the
-keys that would help. The nearest turret or injured partner in reach gets a 2px `#E0E0E0`
-outline (`src/interaction/`, shader in `assets/shaders/sprite_outline.wgsl`).
+partner next to you, or to revive a downed partner. Turret repair progresses in steps of
+15% of the target's maximum; healing progresses in steps of 30%. One Medkit is spent from
+the healer's inventory for each completed healing step. A revive is a single 2 second hold
+that spends one Medkit and brings the partner back with 40% health. Without a Medkit,
+healing and revives make no progress and the partner prompt shows `NEED MEDKIT`. The
+target's bar jumps and flashes when a step completes, while a grey bar over your head shows
+the progress of the whole hold. Releasing the key or walking out of reach cancels the
+unfinished step. A small prompt next to the target lists only the keys that would help.
+The nearest turret or injured partner in reach gets a 2px `#E0E0E0` outline
+(`src/interaction/`, shader in `assets/shaders/sprite_outline.wgsl`).
 
 ## Building for Windows
 

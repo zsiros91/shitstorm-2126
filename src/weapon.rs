@@ -8,6 +8,7 @@ use crate::combat::{
 };
 use crate::fx::{FadeOut, FxEvent, FxOutbox, ScreenShake, spawn_casing};
 use crate::inventory::Inventory;
+use crate::items::AmmoCaliber;
 use crate::player::{Aim, MoveIntent, PLAYER_GUN_HEIGHT_OFFSET, Player, PlayerOwner};
 use crate::session::{PlayerAction, SessionState, SlotAction, authority_active};
 use crate::states::{GameSet, GameState};
@@ -24,14 +25,6 @@ pub enum WeaponKind {
 }
 
 impl WeaponKind {
-    pub fn hud_label(self) -> &'static str {
-        match self {
-            Self::RifleAutoG36 => "5.56 // G36",
-            Self::RifleAutoAa12 => "12G // AA12 AUTO",
-            Self::SmgKrissVector => ".45 // KRISS VECTOR",
-        }
-    }
-
     pub fn name(self) -> &'static str {
         match self {
             Self::RifleAutoG36 => "G36",
@@ -53,6 +46,14 @@ impl WeaponKind {
             Self::RifleAutoG36 => G36_MAG_SIZE,
             Self::RifleAutoAa12 => AA12_MAG_SIZE,
             Self::SmgKrissVector => KRISS_VECTOR_MAG_SIZE,
+        }
+    }
+
+    pub(crate) fn ammo_caliber(self) -> AmmoCaliber {
+        match self {
+            Self::RifleAutoG36 => AmmoCaliber::Rifle556,
+            Self::RifleAutoAa12 => AmmoCaliber::Shotgun12,
+            Self::SmgKrissVector => AmmoCaliber::Pistol45,
         }
     }
 
@@ -268,7 +269,7 @@ fn apply_weapon_actions(
             continue;
         };
         match action.action {
-            PlayerAction::Reload => start_reload(&mut weapon),
+            PlayerAction::Reload => start_reload(&mut weapon, &inventory),
             // 1-based weapon slot number, as on the keyboard and the hotbar.
             PlayerAction::SwitchWeapon(number) => {
                 let Some(slot) = usize::from(number).checked_sub(1) else {
@@ -290,12 +291,19 @@ fn apply_weapon_actions(
     }
 }
 
-fn start_reload(weapon: &mut Weapon) {
-    if weapon.reloading || weapon.mag >= weapon.mag_size {
+fn start_reload(weapon: &mut Weapon, inventory: &Inventory) {
+    let reserve = inventory.ammo_reserve(weapon.kind.ammo_caliber());
+    if weapon.reloading || weapon.mag >= weapon.mag_size || reserve == 0 {
         return;
     }
     weapon.reloading = true;
     weapon.reload_left = weapon.reload_time;
+}
+
+fn finish_reload(weapon: &mut Weapon, inventory: &mut Inventory) {
+    let missing = weapon.mag_size.saturating_sub(weapon.mag);
+    let loaded = inventory.take_ammo_rounds(weapon.kind.ammo_caliber(), missing);
+    weapon.mag += loaded;
 }
 
 fn update_weapons(
@@ -304,11 +312,14 @@ fn update_weapons(
     mut commands: Commands,
     mut shake: ResMut<ScreenShake>,
     mut fx: ResMut<FxOutbox>,
-    mut players: Query<(&Transform, &Aim, &MoveIntent, &mut Weapon), (With<Player>, Without<Dead>)>,
+    mut players: Query<
+        (&Transform, &Aim, &MoveIntent, &mut Weapon, &mut Inventory),
+        (With<Player>, Without<Dead>),
+    >,
 ) {
     let dt = time.delta_secs();
 
-    for (transform, aim, intent, mut weapon) in &mut players {
+    for (transform, aim, intent, mut weapon, mut inventory) in &mut players {
         weapon.cooldown = (weapon.cooldown - dt).max(0.0);
 
         if weapon.reloading {
@@ -316,10 +327,10 @@ fn update_weapons(
             if weapon.reload_left <= 0.0 {
                 weapon.reloading = false;
                 weapon.reload_left = 0.0;
-                weapon.mag = weapon.mag_size;
+                finish_reload(&mut weapon, &mut inventory);
             }
         } else if weapon.mag == 0 {
-            start_reload(&mut weapon);
+            start_reload(&mut weapon, &inventory);
         }
 
         if weapon.reloading || weapon.cooldown > 0.0 || !intent.fire || weapon.mag == 0 {

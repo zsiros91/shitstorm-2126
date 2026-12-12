@@ -1,8 +1,10 @@
 use super::{
-    Battery, Collider, ROUNDS_PER_AMMO, TURRET_AMMO_MAX, TURRET_RANGE, Turret, TurretBarKind,
-    TurretState, closest_target, rotate_angle_towards, shortest_angle_difference,
-    turret_position_next_to_player, turret_position_valid, update_turret_bars, update_turrets,
+    Battery, Collider, TURRET_AMMO_CALIBER, TURRET_AMMO_MAX, TURRET_RANGE, TURRET_ROUNDS_PER_BOX,
+    Turret, TurretBarKind, TurretState, closest_target, rotate_angle_towards,
+    shortest_angle_difference, turret_position_next_to_player, turret_position_valid,
+    update_turret_bars, update_turrets,
 };
+use crate::items::AmmoCaliber;
 use crate::weapon::WeaponKind;
 use bevy::prelude::{App, Color, IntoScheduleConfigs, Update, Vec2, World};
 
@@ -104,7 +106,9 @@ fn a_new_turret_has_a_fixed_g36_and_a_full_ammo_pool() {
     assert_eq!(turret.weapon.kind, WeaponKind::RifleAutoG36);
     assert_eq!(turret.damage(), 22.0);
     assert_eq!(turret.range, TURRET_RANGE);
-    assert_eq!(TURRET_AMMO_MAX, 8 * ROUNDS_PER_AMMO);
+    assert_eq!(TURRET_AMMO_CALIBER, AmmoCaliber::Rifle556);
+    assert_eq!(TURRET_ROUNDS_PER_BOX, 30);
+    assert_eq!(TURRET_AMMO_MAX, 8 * TURRET_ROUNDS_PER_BOX);
     assert_eq!(TurretState::basic().ammo, TURRET_AMMO_MAX);
 }
 

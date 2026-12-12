@@ -10,7 +10,7 @@ use crate::combat::{
 };
 use crate::enemy::Enemy;
 use crate::fx::{FadeOut, FxEvent, FxOutbox, spawn_casing};
-use crate::items::{ItemId, ItemStack, spawn_ground_item};
+use crate::items::{AmmoCaliber, ItemId, ItemStack, spawn_ground_item};
 use crate::player::{Aim, PlayerOwner};
 use crate::session::{PlayerAction, SlotAction, authority_active};
 use crate::states::{GameSet, GameState};
@@ -34,12 +34,14 @@ const TURRET_AIM_TOLERANCE: f32 = 0.08;
 const TURRET_MUZZLE_OFFSET: f32 = 23.0;
 /// A turret golyói a fegyvertől függetlenül ekkorák és nem lökik hátra a célt.
 const TURRET_BULLET_RADIUS: f32 = 4.0;
-/// Egy lőszerdoboz ennyi lövést ad.
-pub(crate) const ROUNDS_PER_AMMO: u32 = 30;
+/// A turret a G36 lőszerét használja.
+pub(crate) const TURRET_AMMO_CALIBER: AmmoCaliber = AmmoCaliber::Rifle556;
+/// Egy 5.56-os lőszerdoboz ennyi lövést ad.
+pub(crate) const TURRET_ROUNDS_PER_BOX: u32 = TURRET_AMMO_CALIBER.rounds_per_box();
 /// Egy elem ennyit tölt a turret akkumulátorán (a max. töltés 100).
 pub(crate) const BATTERY_ITEM_CHARGE: f32 = 25.0;
 /// A turret ennyi lövést tárolhat összesen (nyolc doboz).
-pub(crate) const TURRET_AMMO_MAX: u32 = 8 * ROUNDS_PER_AMMO;
+pub(crate) const TURRET_AMMO_MAX: u32 = 8 * TURRET_ROUNDS_PER_BOX;
 /// A turret beépített fegyvere; nincs fegyvercsere.
 const STARTING_WEAPON: WeaponKind = WeaponKind::RifleAutoG36;
 /// Megsemmisüléskor ennyi hulladék kerül a földre (db / tárgy).

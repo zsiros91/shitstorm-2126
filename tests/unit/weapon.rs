@@ -1,7 +1,9 @@
 use super::{
     AA12_MAG_SIZE, G36_MAG_SIZE, KRISS_VECTOR_MAG_SIZE, Weapon, WeaponItem, WeaponKind,
-    shot_spread, triangular_spread,
+    finish_reload, shot_spread, start_reload, triangular_spread,
 };
+use crate::inventory::Inventory;
+use crate::items::{AmmoCaliber, ItemDefs, ItemId, ItemStack};
 
 #[test]
 fn shot_spread_is_center_weighted_and_bounded() {
@@ -62,4 +64,79 @@ fn equipping_sets_each_weapons_stats_and_keeps_its_magazine() {
     );
     assert_eq!(smg.fire_interval, 0.055);
     assert_eq!(smg.spread, 0.18);
+}
+
+#[test]
+fn reloading_uses_only_the_missing_rounds_from_inventory() {
+    let defs = ItemDefs::default();
+    let mut inventory = Inventory::default();
+    inventory.try_add(ItemStack::new(ItemId::Ammo556, 2), &defs);
+    let mut weapon = Weapon::equipped(WeaponItem {
+        kind: WeaponKind::RifleAutoG36,
+        mag: 25,
+    });
+
+    finish_reload(&mut weapon, &mut inventory);
+
+    assert_eq!(weapon.mag, G36_MAG_SIZE);
+    assert_eq!(inventory.ammo_reserve(AmmoCaliber::Rifle556), 55);
+}
+
+#[test]
+fn a_reload_cannot_start_without_matching_inventory_ammo() {
+    let defs = ItemDefs::default();
+    let mut inventory = Inventory::default();
+    inventory.try_add(ItemStack::new(ItemId::Ammo45Acp, 2), &defs);
+    let mut weapon = Weapon::equipped(WeaponItem {
+        kind: WeaponKind::RifleAutoG36,
+        mag: 0,
+    });
+
+    start_reload(&mut weapon, &inventory);
+
+    assert!(!weapon.reloading);
+    assert_eq!(weapon.mag, 0);
+    assert_eq!(inventory.count(ItemId::Ammo45Acp), 2);
+}
+
+#[test]
+fn each_weapon_reloads_from_its_own_caliber() {
+    assert_eq!(
+        WeaponKind::RifleAutoG36.ammo_caliber(),
+        AmmoCaliber::Rifle556
+    );
+    assert_eq!(
+        WeaponKind::SmgKrissVector.ammo_caliber(),
+        AmmoCaliber::Pistol45
+    );
+    assert_eq!(
+        WeaponKind::RifleAutoAa12.ammo_caliber(),
+        AmmoCaliber::Shotgun12
+    );
+
+    let defs = ItemDefs::default();
+    let mut inventory = Inventory::default();
+    inventory.try_add(ItemStack::new(ItemId::Ammo45Acp, 2), &defs);
+    inventory.try_add(ItemStack::new(ItemId::Ammo12Gauge, 1), &defs);
+
+    let mut kriss = Weapon::equipped(WeaponItem {
+        kind: WeaponKind::SmgKrissVector,
+        mag: 0,
+    });
+    finish_reload(&mut kriss, &mut inventory);
+    assert_eq!(kriss.mag, KRISS_VECTOR_MAG_SIZE);
+    assert_eq!(inventory.ammo_reserve(AmmoCaliber::Pistol45), 27);
+
+    let mut aa12 = Weapon::equipped(WeaponItem {
+        kind: WeaponKind::RifleAutoAa12,
+        mag: 0,
+    });
+    finish_reload(&mut aa12, &mut inventory);
+    assert_eq!(aa12.mag, AA12_MAG_SIZE);
+    assert_eq!(inventory.ammo_reserve(AmmoCaliber::Shotgun12), 0);
+    assert_eq!(
+        inventory.ammo_reserve(AmmoCaliber::Rifle556),
+        0,
+        "reloading one caliber does not touch another"
+    );
 }

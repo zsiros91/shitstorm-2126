@@ -8,8 +8,53 @@ pub(crate) enum ItemId {
     Medkit,
     Battery,
     MetalScrap,
-    /// Lőszerdoboz turretekhez (`turret::ROUNDS_PER_AMMO` lövés).
-    Ammo,
+    Ammo556,
+    Ammo45Acp,
+    Ammo12Gauge,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub(crate) enum AmmoCaliber {
+    Rifle556,
+    Pistol45,
+    Shotgun12,
+}
+
+impl AmmoCaliber {
+    pub(crate) const COUNT: usize = 3;
+    #[cfg(test)]
+    pub(crate) const ALL: [Self; Self::COUNT] = [Self::Rifle556, Self::Pistol45, Self::Shotgun12];
+
+    pub(crate) const fn index(self) -> usize {
+        match self {
+            Self::Rifle556 => 0,
+            Self::Pistol45 => 1,
+            Self::Shotgun12 => 2,
+        }
+    }
+
+    pub(crate) const fn item_id(self) -> ItemId {
+        match self {
+            Self::Rifle556 => ItemId::Ammo556,
+            Self::Pistol45 => ItemId::Ammo45Acp,
+            Self::Shotgun12 => ItemId::Ammo12Gauge,
+        }
+    }
+
+    pub(crate) const fn rounds_per_box(self) -> u32 {
+        match self {
+            Self::Rifle556 | Self::Pistol45 => 30,
+            Self::Shotgun12 => 20,
+        }
+    }
+
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::Rifle556 => "5.56x45mm",
+            Self::Pistol45 => ".45 ACP",
+            Self::Shotgun12 => "12 Gauge",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -74,13 +119,33 @@ impl Default for ItemDefs {
                 },
             ),
             (
-                ItemId::Ammo,
+                ItemId::Ammo556,
                 ItemDef {
-                    name: "Ammo",
-                    description: "Box of 30 rounds. Feeds a turret.",
+                    name: AmmoCaliber::Rifle556.label(),
+                    description: "Box of 30 rounds. Fits the G36 and turrets.",
                     max_stack: 8,
-                    sprite_path: "sprites/item_ammo.png",
-                    placeholder_color: [226, 180, 58],
+                    sprite_path: "sprites/item_ammo_556.png",
+                    placeholder_color: [196, 168, 74],
+                },
+            ),
+            (
+                ItemId::Ammo45Acp,
+                ItemDef {
+                    name: AmmoCaliber::Pistol45.label(),
+                    description: "Box of 30 rounds. Fits the Kriss Vector.",
+                    max_stack: 8,
+                    sprite_path: "sprites/item_ammo_45acp.png",
+                    placeholder_color: [214, 126, 68],
+                },
+            ),
+            (
+                ItemId::Ammo12Gauge,
+                ItemDef {
+                    name: AmmoCaliber::Shotgun12.label(),
+                    description: "Box of 20 shells. Fits the AA-12.",
+                    max_stack: 8,
+                    sprite_path: "sprites/item_ammo_12gauge.png",
+                    placeholder_color: [186, 62, 58],
                 },
             ),
         ]))

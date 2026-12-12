@@ -41,7 +41,8 @@ pub(super) struct SpawnEntry {
 }
 
 /// Súly alapján: a hulladék gyakori, a lőszer és az elem közepes, a medkit ritka.
-pub(super) const SPAWN_TABLE: [SpawnEntry; 4] = [
+/// A három lőszerkaliber egyenlő eséllyel kerül a pályára.
+pub(super) const SPAWN_TABLE: [SpawnEntry; 6] = [
     SpawnEntry {
         id: ItemId::MetalScrap,
         weight: 60,
@@ -49,8 +50,20 @@ pub(super) const SPAWN_TABLE: [SpawnEntry; 4] = [
         max_count: 5,
     },
     SpawnEntry {
-        id: ItemId::Ammo,
-        weight: 30,
+        id: ItemId::Ammo556,
+        weight: 10,
+        min_count: 1,
+        max_count: 2,
+    },
+    SpawnEntry {
+        id: ItemId::Ammo45Acp,
+        weight: 10,
+        min_count: 1,
+        max_count: 2,
+    },
+    SpawnEntry {
+        id: ItemId::Ammo12Gauge,
+        weight: 10,
         min_count: 1,
         max_count: 2,
     },

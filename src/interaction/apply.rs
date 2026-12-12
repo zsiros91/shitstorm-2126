@@ -10,13 +10,12 @@ use crate::items::ItemId;
 use crate::net::DisconnectedPlayer;
 use crate::player::{MoveIntent, Player};
 use crate::turret::{
-    BATTERY_ITEM_CHARGE, Battery, ROUNDS_PER_AMMO, TURRET_AMMO_MAX, Turret, TurretState,
+    BATTERY_ITEM_CHARGE, Battery, TURRET_AMMO_CALIBER, TURRET_AMMO_MAX, TURRET_ROUNDS_PER_BOX,
+    Turret, TurretState,
 };
 
 const REVIVE_HEALTH_FRACTION: f32 = 0.4;
 
-/// Hook for self-heal rules such as a cooldown or a medkit cost. Today it is free
-/// whenever the player is hurt.
 fn can_self_heal(health: &Health) -> bool {
     !health.is_full()
 }
@@ -92,8 +91,8 @@ impl Targets<'_, '_> {
     }
 
     /// Fraction of the target's maximum that is still missing, or `None` when the job
-    /// can no longer be done. Turret upkeep also needs the item in the player's
-    /// inventory (scrap, battery, ammo).
+    /// can no longer be done. Turret upkeep and healing also need the relevant item in
+    /// the player's inventory.
     fn missing(&self, job: Job, actor: Entity) -> Option<f32> {
         match job {
             Job::Service(kind, entity) => {
@@ -106,30 +105,51 @@ impl Targets<'_, '_> {
                     InteractKind::Recharge => (carried.count(ItemId::Battery) > 0
                         && battery.charge < battery.max)
                         .then(|| 1.0 - battery.fraction()),
-                    InteractKind::Reload => (carried.count(ItemId::Ammo) > 0
+                    InteractKind::Reload => (carried.count(TURRET_AMMO_CALIBER.item_id()) > 0
                         && state.ammo < TURRET_AMMO_MAX)
                         .then(|| 1.0 - state.ammo as f32 / TURRET_AMMO_MAX as f32),
                     InteractKind::Heal => None,
                 }
             }
             Job::HealPartner(entity) => {
-                let (_, _, health, ..) = self.players.get(entity).ok()?;
-                Some(1.0 - health.fraction())
+                let (_, _, health, _, _, down, gone) = self.players.get(entity).ok()?;
+                (self.has_medkit(actor) && !down && !gone && !health.is_full())
+                    .then(|| 1.0 - health.fraction())
             }
             Job::SelfHeal => {
                 let (_, _, health, ..) = self.players.get(actor).ok()?;
-                can_self_heal(health).then(|| 1.0 - health.fraction())
+                (self.has_medkit(actor) && can_self_heal(health)).then(|| 1.0 - health.fraction())
             }
             Job::Revive(entity) => {
-                let (.., down, _) = self.players.get(entity).ok()?;
-                down.then_some(1.0)
+                let (.., down, gone) = self.players.get(entity).ok()?;
+                (down && !gone && self.has_medkit(actor)).then_some(1.0)
             }
         }
     }
 
+    fn has_medkit(&self, actor: Entity) -> bool {
+        self.players
+            .get(actor)
+            .is_ok_and(|(_, _, _, _, carried, ..)| carried.count(ItemId::Medkit) > 0)
+    }
+
+    fn spend_medkit(&mut self, actor: Entity) -> bool {
+        let Ok((_, _, _, _, mut carried, ..)) = self.players.get_mut(actor) else {
+            return false;
+        };
+        carried.remove_one(ItemId::Medkit)
+    }
+
     /// Carries out one finished step. `amount` is the fraction of the target's maximum
-    /// it is worth; battery and ammo consume exactly one item per step instead.
-    fn apply(&mut self, commands: &mut Commands, job: Job, actor: Entity, amount: f32) {
+    /// it is worth. Every upkeep and healing step also consumes exactly one item.
+    fn apply(
+        &mut self,
+        commands: &mut Commands,
+        job: Job,
+        actor: Entity,
+        amount: f32,
+        revived: &mut Vec<Entity>,
+    ) {
         match job {
             Job::Service(kind, entity) => {
                 let Ok((_, _, mut health, mut battery, mut state)) = self.turrets.get_mut(entity)
@@ -152,31 +172,55 @@ impl Targets<'_, '_> {
                         }
                     }
                     InteractKind::Reload => {
-                        if carried.remove_one(ItemId::Ammo) {
-                            state.ammo = (state.ammo + ROUNDS_PER_AMMO).min(TURRET_AMMO_MAX);
+                        if carried.remove_one(TURRET_AMMO_CALIBER.item_id()) {
+                            state.ammo = (state.ammo + TURRET_ROUNDS_PER_BOX).min(TURRET_AMMO_MAX);
                         }
                     }
                     InteractKind::Heal => {}
                 }
             }
-            Job::HealPartner(entity) => self.heal(entity, amount),
-            Job::SelfHeal => self.heal(actor, amount),
-            Job::Revive(entity) => {
-                let Ok((_, _, mut health, mut intent, ..)) = self.players.get_mut(entity) else {
-                    return;
-                };
-                health.current = health.max * REVIVE_HEALTH_FRACTION;
-                *intent = MoveIntent::default();
-                commands.entity(entity).remove::<Dead>();
-            }
+            Job::HealPartner(entity) => self.heal(actor, entity, amount),
+            Job::SelfHeal => self.heal(actor, actor, amount),
+            Job::Revive(entity) => self.revive(commands, actor, entity, revived),
         }
     }
 
-    fn heal(&mut self, entity: Entity, amount: f32) {
+    fn heal(&mut self, actor: Entity, entity: Entity, amount: f32) {
+        let needs_heal = self
+            .players
+            .get(entity)
+            .is_ok_and(|(_, _, health, _, _, down, gone)| !health.is_full() && !down && !gone);
+        if !needs_heal || !self.spend_medkit(actor) {
+            return;
+        }
         if let Ok((_, _, mut health, ..)) = self.players.get_mut(entity) {
             let max = health.max;
             health.heal(max * amount);
         }
+    }
+
+    fn revive(
+        &mut self,
+        commands: &mut Commands,
+        actor: Entity,
+        entity: Entity,
+        revived: &mut Vec<Entity>,
+    ) {
+        let can_revive = !revived.contains(&entity)
+            && self
+                .players
+                .get(entity)
+                .is_ok_and(|(.., down, gone)| down && !gone);
+        if !can_revive || !self.spend_medkit(actor) {
+            return;
+        }
+        let Ok((_, _, mut health, mut intent, ..)) = self.players.get_mut(entity) else {
+            return;
+        };
+        health.current = health.max * REVIVE_HEALTH_FRACTION;
+        *intent = MoveIntent::default();
+        commands.entity(entity).remove::<Dead>();
+        revived.push(entity);
     }
 }
 
@@ -196,8 +240,10 @@ pub(super) fn apply_interactions(
     >,
     mut targets: Targets,
     mut jobs: Local<Vec<(Entity, Option<Job>)>>,
+    mut revived: Local<Vec<Entity>>,
 ) {
     jobs.clear();
+    revived.clear();
     for (actor, transform, intent, _, _, down) in &actors {
         let job = intent
             .0
@@ -222,7 +268,7 @@ pub(super) fn apply_interactions(
         if restored > 0.0
             && let Some(job) = job
         {
-            targets.apply(&mut commands, job, actor, restored);
+            targets.apply(&mut commands, job, actor, restored, &mut revived);
         }
     }
 }

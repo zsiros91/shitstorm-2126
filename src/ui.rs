@@ -3,7 +3,6 @@ use bevy::window::{CursorOptions, PrimaryWindow};
 
 use crate::assets::GameAssets;
 use crate::combat::{Dead, EnemyKilled, Health};
-use crate::enemy::EnemyVisual;
 use crate::gameplay::{MatchStats, ObjectiveStatus};
 use crate::inventory::{Inventory, InventoryOpen, WEAPON_SLOTS};
 use crate::player::{Player, PlayerOwner, Stamina};
@@ -14,21 +13,16 @@ use crate::ui_theme::{
 };
 use crate::weapon::WeaponState;
 
-const CONTROLS_HINT: &str = "WASD MOVE   SHIFT SPRINT   LMB FIRE   1/2 WHEEL WEAPON   R RELOAD   T TURRET   Q PICK UP   TAB INVENTORY   E/B/C REPAIR/BATTERY/AMMO   H HEAL";
-
 pub const ZONE_NAME: &str = "DUSTWIND JUNCTION";
 
 #[derive(Component, Clone, Copy)]
 enum HudText {
-    Health,
-    Stamina,
     Ammo,
-    WeaponName,
-    Hostiles,
+    AmmoReserve,
     Kills,
     Objective,
     Network,
-    Hint,
+    Status,
 }
 
 #[derive(Component)]
@@ -61,16 +55,17 @@ impl PauseAction {
 #[derive(Resource, Default)]
 struct PauseSelection(usize);
 
-/// Vertical vitals bar; `kind` picks which stat drives the fill.
-#[derive(Component, Clone, Copy)]
-enum VitalBar {
+/// A continuous health or stamina bar fill.
+#[derive(Component, Clone, Copy, PartialEq, Eq)]
+enum VitalBarKind {
     Health,
     Stamina,
 }
 
-/// One tick of the segmented magazine gauge.
 #[derive(Component)]
-struct MagTick(usize);
+struct VitalBar {
+    kind: VitalBarKind,
+}
 
 /// A hotbar slot for weapon slot 1 or 2.
 #[derive(Component)]
@@ -95,9 +90,14 @@ const HOTBAR_NUMBER_ACTIVE: Color = Color::srgb(1.0, 0.86, 0.4);
 const HOTBAR_SLOT_WIDTH: f32 = 76.0;
 const HOTBAR_ICON_SCALE: f32 = 2.0;
 
-/// Thin reload progress strip under the magazine gauge.
-#[derive(Component)]
-struct ReloadBar;
+const VITAL_BAR_WIDTH: f32 = 200.0;
+const VITAL_BAR_HEIGHT: f32 = 7.0;
+const VITAL_ROW_GAP: f32 = 5.0;
+const VITAL_LOW_FRACTION: f32 = 0.25;
+const HEALTH_BAR_COLOR: Color = Color::srgb(0.24, 0.86, 0.36);
+const HEALTH_BAR_LOW_COLOR: Color = Color::srgb(0.88, 0.22, 0.16);
+const STAMINA_BAR_COLOR: Color = Color::srgb(0.68, 0.72, 0.7);
+const VITAL_TRACK_COLOR: Color = Color::srgba(0.04, 0.06, 0.06, 0.82);
 
 #[derive(Component)]
 struct Crosshair;
@@ -191,19 +191,31 @@ fn sync_input_capture(
     blocked.0 = paused.0 || leave.0;
 }
 
-/// A rögzített HUD panelek méretei; a `hud_blocks` és az inventory panel margói is ezekből jönnek.
-pub(crate) const HUD_BOTTOM_STRIP_HEIGHT: f32 = 118.0;
-pub(crate) const HUD_RIGHT_WIDTH: f32 = 196.0;
-pub(crate) const HUD_RIGHT_TOP_HEIGHT: f32 = 194.0;
+/// Fixed HUD cluster sizes; `hud_blocks` and the inventory panel margins derive from these.
+const HUD_MARGIN: f32 = 14.0;
+const HUD_HIT_MARGIN: f32 = 6.0;
+pub(crate) const HUD_BOTTOM_STRIP_HEIGHT: f32 = HUD_MARGIN + 48.0;
+pub(crate) const HUD_RIGHT_TOP_HEIGHT: f32 = 34.0;
 const HUD_LEFT_WIDTH: f32 = 330.0;
-const HUD_LEFT_HEIGHT: f32 = 86.0;
+const HUD_LEFT_HEIGHT: f32 = 96.0;
+const HUD_FPS_WIDTH: f32 = 90.0;
+const HUD_FPS_HEIGHT: f32 = 24.0;
+const HUD_VITALS_WIDTH: f32 = VITAL_BAR_WIDTH;
+const HUD_VITALS_HEIGHT: f32 = VITAL_BAR_HEIGHT * 2.0 + VITAL_ROW_GAP;
+const AMMO_COLUMN_WIDTH: f32 = 128.0;
+const HUD_WEAPONS_WIDTH: f32 = HOTBAR_SLOT_WIDTH * 2.0 + 6.0 + 12.0 + AMMO_COLUMN_WIDTH;
 
-/// True when a viewport point sits on one of the fixed HUD panels
-/// (zone block, vitals panel, bottom strip with hotbar / help / ammo).
+/// True when a viewport point sits on one of the fixed HUD clusters
+/// (wave/kills block, FPS, vitals strips, weapon slots and ammo count).
 pub fn hud_blocks(point: Vec2, size: Vec2) -> bool {
-    point.y > size.y - HUD_BOTTOM_STRIP_HEIGHT
-        || (point.x > size.x - HUD_RIGHT_WIDTH && point.y < HUD_RIGHT_TOP_HEIGHT)
-        || (point.x < HUD_LEFT_WIDTH && point.y < HUD_LEFT_HEIGHT)
+    let status = point.x < HUD_LEFT_WIDTH && point.y < HUD_LEFT_HEIGHT;
+    let fps =
+        point.x > size.x - HUD_MARGIN - HUD_FPS_WIDTH && point.y < HUD_MARGIN + HUD_FPS_HEIGHT;
+    let vitals = point.x < HUD_MARGIN + HUD_VITALS_WIDTH + HUD_HIT_MARGIN
+        && point.y > size.y - HUD_MARGIN - HUD_VITALS_HEIGHT - HUD_HIT_MARGIN;
+    let weapons = point.x > size.x - HUD_MARGIN - HUD_WEAPONS_WIDTH - HUD_HIT_MARGIN
+        && point.y > size.y - HUD_BOTTOM_STRIP_HEIGHT - HUD_HIT_MARGIN;
+    status || fps || vitals || weapons
 }
 
 /// True when the mouse is over one of the fixed HUD panels. The weapon
@@ -243,36 +255,13 @@ fn spawn_hud(mut commands: Commands, assets: Res<GameAssets>) {
         ))
         .with_children(|root| {
             // -------------------------------------------------------------
-            // zone name, top-left
+            // wave status and kills, top-left
             // -------------------------------------------------------------
-            root.spawn((
-                text_node(Val::Px(16.0), Val::Px(12.0)),
-                Text::new(ZONE_NAME),
-                ui_font(&assets, 19.0, true),
-                TextColor(Color::srgb(0.92, 0.88, 0.78)),
-                TextShadow {
-                    offset: Vec2::new(2.0, 2.0),
-                    color: Color::srgba(0.0, 0.0, 0.0, 0.85),
-                },
-            ));
-            root.spawn((
-                text_node(Val::Px(17.0), Val::Px(38.0)),
-                Text::new("SECTOR 7  //  LONG NIGHT"),
-                ui_font(&assets, 11.0, false),
-                TextColor(Color::srgba(0.62, 0.68, 0.66, 0.9)),
-            ));
-            root.spawn((
-                text_node(Val::Px(17.0), Val::Px(56.0)),
-                Text::new("KILLS 0"),
-                ui_font(&assets, 12.0, true),
-                TextColor(Color::srgb(0.9, 0.62, 0.3)),
-                HudText::Kills,
-            ));
             root.spawn((
                 Node {
                     position_type: PositionType::Absolute,
-                    left: Val::Px(17.0),
-                    top: Val::Px(78.0),
+                    left: Val::Px(16.0),
+                    top: Val::Px(12.0),
                     ..default()
                 },
                 Text::new(""),
@@ -285,10 +274,17 @@ fn spawn_hud(mut commands: Commands, assets: Res<GameAssets>) {
                 HudText::Objective,
             ));
             root.spawn((
+                text_node(Val::Px(17.0), Val::Px(64.0)),
+                Text::new("KILLS 0"),
+                ui_font(&assets, 12.0, true),
+                TextColor(Color::srgb(0.9, 0.62, 0.3)),
+                HudText::Kills,
+            ));
+            root.spawn((
                 Node {
                     position_type: PositionType::Absolute,
                     left: Val::Px(17.0),
-                    top: Val::Px(98.0),
+                    top: Val::Px(84.0),
                     ..default()
                 },
                 Text::new(""),
@@ -301,49 +297,11 @@ fn spawn_hud(mut commands: Commands, assets: Res<GameAssets>) {
                 HudText::Network,
             ));
 
-            // -------------------------------------------------------------
-            // vitals panel, top-right
-            // -------------------------------------------------------------
-            root.spawn((
-                Node {
-                    position_type: PositionType::Absolute,
-                    right: Val::Px(14.0),
-                    top: Val::Px(14.0),
-                    width: Val::Px(176.0),
-                    height: Val::Px(156.0),
-                    border: UiRect::all(Val::Px(1.0)),
-                    ..default()
-                },
-                framed_image(assets.ui_panel.clone(), 5.0),
-                BorderColor::all(Color::srgba(0.84, 0.69, 0.36, 0.55)),
-                BackgroundColor(Color::srgba(0.015, 0.025, 0.03, 0.72)),
-            ))
-            .with_children(|panel| {
-                spawn_vital_bar(panel, &assets, VitalBar::Health, 16.0);
-                spawn_vital_bar(panel, &assets, VitalBar::Stamina, 100.0);
-            });
-
             root.spawn((
                 Node {
                     position_type: PositionType::Absolute,
                     right: Val::Px(16.0),
-                    top: Val::Px(178.0),
-                    ..default()
-                },
-                Text::new("HOSTILES 0"),
-                ui_font(&assets, 13.0, true),
-                TextColor(Color::srgb(0.95, 0.4, 0.3)),
-                TextShadow {
-                    offset: Vec2::new(1.0, 2.0),
-                    color: Color::srgba(0.0, 0.0, 0.0, 0.85),
-                },
-                HudText::Hostiles,
-            ));
-            root.spawn((
-                Node {
-                    position_type: PositionType::Absolute,
-                    right: Val::Px(16.0),
-                    top: Val::Px(198.0),
+                    top: Val::Px(12.0),
                     ..default()
                 },
                 Text::new("FPS --"),
@@ -357,185 +315,143 @@ fn spawn_hud(mut commands: Commands, assets: Res<GameAssets>) {
             ));
 
             // -------------------------------------------------------------
-            // hotbar, bottom-left
+            // health and stamina bars, bottom-left
             // -------------------------------------------------------------
-            root.spawn((Node {
+            root.spawn(Node {
                 position_type: PositionType::Absolute,
-                left: Val::Px(14.0),
-                bottom: Val::Px(14.0),
+                left: Val::Px(HUD_MARGIN),
+                bottom: Val::Px(HUD_MARGIN),
+                flex_direction: FlexDirection::Column,
+                row_gap: Val::Px(VITAL_ROW_GAP),
+                ..default()
+            })
+            .with_children(|stack| {
+                spawn_vital_bar(stack, VitalBarKind::Health, HEALTH_BAR_COLOR);
+                spawn_vital_bar(stack, VitalBarKind::Stamina, STAMINA_BAR_COLOR);
+            });
+
+            // -------------------------------------------------------------
+            // weapon slots and bare magazine count, bottom-right
+            // -------------------------------------------------------------
+            root.spawn(Node {
+                position_type: PositionType::Absolute,
+                right: Val::Px(HUD_MARGIN),
+                bottom: Val::Px(HUD_MARGIN),
                 height: Val::Px(48.0),
                 flex_direction: FlexDirection::Row,
-                column_gap: Val::Px(6.0),
+                align_items: AlignItems::FlexEnd,
+                column_gap: Val::Px(12.0),
                 ..default()
-            },))
-                .with_children(|bar| {
-                    for slot in 1..=WEAPON_SLOTS as u8 {
-                        bar.spawn((
+            })
+            .with_children(|cluster| {
+                cluster
+                    .spawn(Node {
+                        height: Val::Px(48.0),
+                        flex_direction: FlexDirection::Row,
+                        column_gap: Val::Px(6.0),
+                        ..default()
+                    })
+                    .with_children(|bar| {
+                        for slot in 1..=WEAPON_SLOTS as u8 {
+                            bar.spawn((
+                                Node {
+                                    width: Val::Px(HOTBAR_SLOT_WIDTH),
+                                    height: Val::Px(48.0),
+                                    border: UiRect::all(Val::Px(1.0)),
+                                    align_items: AlignItems::Center,
+                                    justify_content: JustifyContent::Center,
+                                    overflow: Overflow::clip(),
+                                    ..default()
+                                },
+                                BackgroundColor(HOTBAR_BACKGROUND),
+                                BorderColor::all(HOTBAR_BORDER),
+                                HotbarSlot(slot),
+                            ))
+                            .with_children(|slot_node| {
+                                slot_node.spawn((
+                                    ImageNode::default(),
+                                    Node {
+                                        width: Val::Px(32.0),
+                                        height: Val::Px(32.0),
+                                        ..default()
+                                    },
+                                    Visibility::Hidden,
+                                    HotbarIcon(slot),
+                                ));
+                                slot_node.spawn((
+                                    Node {
+                                        position_type: PositionType::Absolute,
+                                        left: Val::Px(3.0),
+                                        top: Val::Px(1.0),
+                                        ..default()
+                                    },
+                                    Text::new(slot.to_string()),
+                                    ui_font(&assets, 11.0, true),
+                                    TextColor(HOTBAR_NUMBER),
+                                    HotbarNumber(slot),
+                                ));
+                            });
+                        }
+                    });
+
+                cluster
+                    .spawn(Node {
+                        width: Val::Px(AMMO_COLUMN_WIDTH),
+                        height: Val::Px(48.0),
+                        flex_direction: FlexDirection::Column,
+                        align_items: AlignItems::FlexEnd,
+                        justify_content: JustifyContent::FlexEnd,
+                        row_gap: Val::Px(4.0),
+                        ..default()
+                    })
+                    .with_children(|ammo| {
+                        ammo.spawn((
                             Node {
-                                width: Val::Px(HOTBAR_SLOT_WIDTH),
-                                height: Val::Px(48.0),
-                                border: UiRect::all(Val::Px(1.0)),
-                                align_items: AlignItems::Center,
-                                justify_content: JustifyContent::Center,
-                                overflow: Overflow::clip(),
+                                width: Val::Px(AMMO_COLUMN_WIDTH),
                                 ..default()
                             },
-                            BackgroundColor(HOTBAR_BACKGROUND),
-                            BorderColor::all(HOTBAR_BORDER),
-                            HotbarSlot(slot),
+                            Text::new("0"),
+                            ui_font(&assets, 27.0, true),
+                            TextColor(Color::srgb(0.95, 0.86, 0.6)),
+                            TextShadow {
+                                offset: Vec2::new(2.0, 2.0),
+                                color: Color::srgba(0.0, 0.0, 0.0, 0.85),
+                            },
+                            TextLayout::justify(Justify::Right),
+                            HudText::Ammo,
                         ))
-                        .with_children(|slot_node| {
-                            slot_node.spawn((
-                                ImageNode::default(),
-                                Node {
-                                    width: Val::Px(32.0),
-                                    height: Val::Px(32.0),
-                                    ..default()
-                                },
-                                Visibility::Hidden,
-                                HotbarIcon(slot),
-                            ));
-                            slot_node.spawn((
-                                Node {
-                                    position_type: PositionType::Absolute,
-                                    left: Val::Px(3.0),
-                                    top: Val::Px(1.0),
-                                    ..default()
-                                },
-                                Text::new(slot.to_string()),
-                                ui_font(&assets, 11.0, true),
-                                TextColor(HOTBAR_NUMBER),
-                                HotbarNumber(slot),
+                        .with_children(|count| {
+                            count.spawn((
+                                TextSpan::new(" / 0"),
+                                ui_font(&assets, 15.0, false),
+                                TextColor(Color::srgba(0.72, 0.76, 0.68, 0.9)),
+                                HudText::AmmoReserve,
                             ));
                         });
-                    }
-                });
+                    });
+            });
 
+            // -------------------------------------------------------------
+            // spectator / partner-down status
+            // -------------------------------------------------------------
             root.spawn((
                 Node {
                     position_type: PositionType::Absolute,
-                    left: Val::Px(14.0),
+                    left: Val::Px(0.0),
                     bottom: Val::Px(70.0),
+                    width: Val::Percent(100.0),
                     ..default()
                 },
-                Text::new(CONTROLS_HINT),
+                Text::new(""),
                 ui_font(&assets, 12.0, false),
                 TextColor(Color::srgba(0.66, 0.72, 0.7, 0.92)),
                 TextShadow {
                     offset: Vec2::new(1.0, 1.0),
                     color: Color::srgba(0.0, 0.0, 0.0, 0.9),
                 },
-                HudText::Hint,
+                TextLayout::justify(Justify::Center),
+                HudText::Status,
             ));
-
-            // -------------------------------------------------------------
-            // ammo panel, bottom-right
-            // -------------------------------------------------------------
-            root.spawn((
-                Node {
-                    position_type: PositionType::Absolute,
-                    right: Val::Px(14.0),
-                    bottom: Val::Px(14.0),
-                    width: Val::Px(176.0),
-                    height: Val::Px(104.0),
-                    border: UiRect::all(Val::Px(1.0)),
-                    ..default()
-                },
-                framed_image(assets.ui_panel.clone(), 5.0),
-                BorderColor::all(Color::srgba(0.84, 0.69, 0.36, 0.55)),
-                BackgroundColor(Color::srgba(0.015, 0.025, 0.03, 0.72)),
-            ))
-            .with_children(|panel| {
-                panel.spawn((
-                    Node {
-                        position_type: PositionType::Absolute,
-                        right: Val::Px(14.0),
-                        top: Val::Px(8.0),
-                        width: Val::Px(14.0),
-                        height: Val::Px(14.0),
-                        ..default()
-                    },
-                    ImageNode {
-                        image: assets.icon_ammo.clone(),
-                        color: Color::srgba(0.95, 0.86, 0.6, 0.9),
-                        ..default()
-                    },
-                ));
-                panel.spawn((
-                    Node {
-                        position_type: PositionType::Absolute,
-                        left: Val::Px(14.0),
-                        top: Val::Px(8.0),
-                        ..default()
-                    },
-                    Text::new("5.56 // G36"),
-                    ui_font(&assets, 11.0, false),
-                    TextColor(Color::srgba(0.66, 0.72, 0.7, 0.95)),
-                    HudText::WeaponName,
-                ));
-                panel.spawn((
-                    Node {
-                        position_type: PositionType::Absolute,
-                        left: Val::Px(14.0),
-                        top: Val::Px(24.0),
-                        width: Val::Px(148.0),
-                        ..default()
-                    },
-                    Text::new("--/--"),
-                    ui_font(&assets, 30.0, true),
-                    TextColor(Color::srgb(0.95, 0.86, 0.6)),
-                    TextShadow {
-                        offset: Vec2::new(2.0, 2.0),
-                        color: Color::srgba(0.0, 0.0, 0.0, 0.85),
-                    },
-                    TextLayout::justify(Justify::Right),
-                    HudText::Ammo,
-                ));
-
-                // segmented magazine gauge: one tick per round
-                panel
-                    .spawn((Node {
-                        position_type: PositionType::Absolute,
-                        left: Val::Px(14.0),
-                        top: Val::Px(64.0),
-                        width: Val::Px(148.0),
-                        height: Val::Px(12.0),
-                        flex_direction: FlexDirection::Row,
-                        column_gap: Val::Px(2.0),
-                        ..default()
-                    },))
-                    .with_children(|gauge| {
-                        for index in 0..24 {
-                            gauge.spawn((
-                                Node {
-                                    width: Val::Px(4.0),
-                                    height: Val::Px(12.0),
-                                    border: UiRect::all(Val::Px(1.0)),
-                                    ..default()
-                                },
-                                BackgroundColor(Color::srgb(0.1, 0.12, 0.12)),
-                                BorderColor::all(Color::srgba(0.0, 0.0, 0.0, 0.6)),
-                                MagTick(index),
-                            ));
-                        }
-                    });
-
-                panel.spawn((
-                    Node {
-                        position_type: PositionType::Absolute,
-                        left: Val::Px(14.0),
-                        top: Val::Px(84.0),
-                        width: Val::Px(148.0),
-                        height: Val::Px(6.0),
-                        border: UiRect::all(Val::Px(1.0)),
-                        display: Display::None,
-                        ..default()
-                    },
-                    BackgroundColor(Color::srgba(0.05, 0.07, 0.07, 0.9)),
-                    BorderColor::all(Color::srgba(0.0, 0.0, 0.0, 0.7)),
-                    ReloadBar,
-                ));
-            });
 
             // -------------------------------------------------------------
             // damage flash + crosshair
@@ -570,32 +486,15 @@ fn spawn_hud(mut commands: Commands, assets: Res<GameAssets>) {
         });
 }
 
-fn spawn_vital_bar(
-    parent: &mut ChildSpawnerCommands,
-    assets: &GameAssets,
-    kind: VitalBar,
-    left: f32,
-) {
-    let (icon, value_left) = match kind {
-        VitalBar::Health => (assets.icon_health.clone(), 16.0),
-        VitalBar::Stamina => (assets.icon_stamina.clone(), 100.0),
-    };
-
+fn spawn_vital_bar(parent: &mut ChildSpawnerCommands, kind: VitalBarKind, color: Color) {
     parent
         .spawn((
             Node {
-                position_type: PositionType::Absolute,
-                left: Val::Px(left + 18.0),
-                top: Val::Px(32.0),
-                width: Val::Px(24.0),
-                height: Val::Px(84.0),
-                flex_direction: FlexDirection::Column,
-                justify_content: JustifyContent::FlexEnd,
-                border: UiRect::all(Val::Px(1.0)),
+                width: Val::Px(VITAL_BAR_WIDTH),
+                height: Val::Px(VITAL_BAR_HEIGHT),
                 ..default()
             },
-            BackgroundColor(Color::srgba(0.04, 0.05, 0.05, 0.92)),
-            BorderColor::all(Color::srgba(0.0, 0.0, 0.0, 0.8)),
+            BackgroundColor(VITAL_TRACK_COLOR),
         ))
         .with_children(|track| {
             track.spawn((
@@ -604,46 +503,10 @@ fn spawn_vital_bar(
                     height: Val::Percent(100.0),
                     ..default()
                 },
-                BackgroundColor(match kind {
-                    VitalBar::Health => Color::srgb(0.24, 0.86, 0.36),
-                    VitalBar::Stamina => Color::srgb(0.94, 0.78, 0.24),
-                }),
-                kind,
+                BackgroundColor(color),
+                VitalBar { kind },
             ));
         });
-
-    parent.spawn((
-        Node {
-            position_type: PositionType::Absolute,
-            left: Val::Px(value_left + 23.0),
-            top: Val::Px(12.0),
-            width: Val::Px(16.0),
-            height: Val::Px(16.0),
-            ..default()
-        },
-        ImageNode::new(icon),
-    ));
-
-    parent.spawn((
-        Node {
-            position_type: PositionType::Absolute,
-            left: Val::Px(value_left),
-            top: Val::Px(124.0),
-            width: Val::Px(60.0),
-            ..default()
-        },
-        Text::new("100"),
-        ui_font(assets, 17.0, true),
-        TextColor(match kind {
-            VitalBar::Health => Color::srgb(0.5, 0.95, 0.55),
-            VitalBar::Stamina => Color::srgb(0.97, 0.86, 0.45),
-        }),
-        TextLayout::justify(Justify::Center),
-        match kind {
-            VitalBar::Health => HudText::Health,
-            VitalBar::Stamina => HudText::Stamina,
-        },
-    ));
 }
 
 fn text_node(left: Val, top: Val) -> Node {
@@ -722,92 +585,56 @@ fn update_hotbar(
 
 fn update_hud(
     session: Res<SessionState>,
-    players: Query<(&Health, &Stamina, &WeaponState, &PlayerOwner), (With<Player>, Without<Dead>)>,
-    enemies: Query<(), With<EnemyVisual>>,
+    players: Query<
+        (&Health, &Stamina, &WeaponState, &Inventory, &PlayerOwner),
+        (With<Player>, Without<Dead>),
+    >,
     objective: Res<ObjectiveStatus>,
     stats: Res<MatchStats>,
     mut texts: Query<(&mut Text, &HudText)>,
-    mut widgets: Query<(
-        &mut Node,
-        &mut BackgroundColor,
-        Option<&VitalBar>,
-        Option<&MagTick>,
-        Option<&ReloadBar>,
-    )>,
+    mut spans: Query<(&mut TextSpan, &HudText)>,
+    mut widgets: Query<(&mut Node, &mut BackgroundColor, Option<&VitalBar>)>,
     mut flashes: Query<&mut DamageFlash>,
     mut last_health: Local<f32>,
 ) {
     let local_alive = players
         .iter()
-        .any(|(_, _, _, owner)| owner.0 == session.local_slot);
-    let Some((health, stamina, weapon, owner)) = players
+        .any(|(_, _, _, _, owner)| owner.0 == session.local_slot);
+    let Some((health, stamina, weapon, inventory, owner)) = players
         .iter()
-        .find(|(_, _, _, owner)| owner.0 == session.local_slot)
+        .find(|(_, _, _, _, owner)| owner.0 == session.local_slot)
         .or_else(|| players.iter().next())
     else {
         return;
     };
 
-    let mag = weapon.mag as usize;
-    let active_ticks = if weapon.mag_size > 0 {
-        mag * 24 / weapon.mag_size as usize
-    } else {
-        0
-    };
-    for (mut node, mut color, vital, tick, reload) in &mut widgets {
-        if let Some(kind) = vital {
-            let fraction = match kind {
-                VitalBar::Health => health.fraction(),
-                VitalBar::Stamina => stamina.current / stamina.max,
-            };
-            node.height = Val::Percent((fraction * 100.0).clamp(0.0, 100.0));
-            *color = BackgroundColor(match kind {
-                VitalBar::Health => {
-                    if fraction > 0.55 {
-                        Color::srgb(0.24, 0.86, 0.36)
-                    } else if fraction > 0.25 {
-                        Color::srgb(0.95, 0.72, 0.2)
+    let health_fraction = health.fraction().clamp(0.0, 1.0);
+    let stamina_fraction = (stamina.current / stamina.max).clamp(0.0, 1.0);
+    let reserve_ammo = inventory.ammo_reserve(weapon.kind.ammo_caliber());
+    let reserve_text = format!(" / {reserve_ammo}");
+
+    for (mut node, mut color, vital) in &mut widgets {
+        if let Some(vital) = vital {
+            let (fraction, fill_color) = match vital.kind {
+                VitalBarKind::Health => (
+                    health_fraction,
+                    if health_fraction <= VITAL_LOW_FRACTION {
+                        HEALTH_BAR_LOW_COLOR
                     } else {
-                        Color::srgb(0.95, 0.2, 0.14)
-                    }
-                }
-                VitalBar::Stamina => {
-                    if fraction > 0.25 {
-                        Color::srgb(0.94, 0.78, 0.24)
-                    } else {
-                        Color::srgb(0.85, 0.45, 0.18)
-                    }
-                }
-            });
-        } else if let Some(tick) = tick {
-            *color = BackgroundColor(if tick.0 < active_ticks {
-                if weapon.reloading {
-                    Color::srgb(0.55, 0.75, 0.8)
-                } else {
-                    Color::srgb(0.93, 0.8, 0.42)
-                }
-            } else {
-                Color::srgb(0.1, 0.12, 0.12)
-            });
-        } else if reload.is_some() {
-            node.display = if weapon.reloading {
-                Display::Flex
-            } else {
-                Display::None
+                        HEALTH_BAR_COLOR
+                    },
+                ),
+                VitalBarKind::Stamina => (stamina_fraction, STAMINA_BAR_COLOR),
             };
-            node.width = Val::Percent(weapon.reload_fraction * 100.0);
+            node.width = Val::Percent(fraction * 100.0);
+            color.0 = fill_color;
         }
     }
 
-    let hostiles = enemies.iter().count();
-
     for (mut text, kind) in &mut texts {
         match kind {
-            HudText::Health => text.0 = format!("{:.0}", health.current),
-            HudText::Stamina => text.0 = format!("{:.0}", stamina.current),
-            HudText::Ammo => text.0 = format!("{}/{}", weapon.mag, weapon.mag_size),
-            HudText::WeaponName => text.0 = weapon.kind.hud_label().to_string(),
-            HudText::Hostiles => text.0 = format!("HOSTILES {}", hostiles),
+            HudText::Ammo => text.0 = weapon.mag.to_string(),
+            HudText::AmmoReserve => {}
             HudText::Kills => text.0 = format!("KILLS {}", stats.kills),
             HudText::Objective => {
                 if text.0 != objective.text {
@@ -821,9 +648,9 @@ fn update_hud(
                     String::new()
                 };
             }
-            HudText::Hint => {
+            HudText::Status => {
                 text.0 = if local_alive {
-                    CONTROLS_HINT.to_string()
+                    String::new()
                 } else {
                     format!(
                         "SPECTATING {}   //   {} IS DOWN",
@@ -832,6 +659,12 @@ fn update_hud(
                     )
                 };
             }
+        }
+    }
+
+    for (mut span, kind) in &mut spans {
+        if matches!(kind, HudText::AmmoReserve) {
+            span.0.clone_from(&reserve_text);
         }
     }
 

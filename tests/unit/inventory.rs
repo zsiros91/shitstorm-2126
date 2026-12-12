@@ -1,5 +1,5 @@
 use super::{Inventory, SLOT_COUNT, WEAPON_SLOT_BASE};
-use crate::items::{ItemDefs, ItemId, ItemStack};
+use crate::items::{AmmoCaliber, ItemDefs, ItemId, ItemStack};
 use crate::weapon::{Weapon, WeaponItem, WeaponKind, change_loadout};
 
 fn stack(id: ItemId, count: u32) -> ItemStack {
@@ -178,4 +178,54 @@ fn switching_and_back_keeps_each_weapons_magazine() {
         inventory.weapons[1],
         Some(weapon(WeaponKind::SmgKrissVector, 5))
     );
+}
+
+#[test]
+fn ammo_reserve_counts_boxes_and_loose_rounds_per_caliber() {
+    let defs = ItemDefs::default();
+    let mut inventory = Inventory::default();
+
+    assert_eq!(inventory.ammo_reserve(AmmoCaliber::Rifle556), 0);
+    inventory.try_add(stack(ItemId::Ammo556, 2), &defs);
+    inventory.try_add(stack(ItemId::Ammo45Acp, 1), &defs);
+    inventory.loose_ammo[AmmoCaliber::Pistol45.index()] = 7;
+
+    assert_eq!(inventory.ammo_reserve(AmmoCaliber::Rifle556), 60);
+    assert_eq!(inventory.ammo_reserve(AmmoCaliber::Pistol45), 37);
+    assert_eq!(inventory.ammo_reserve(AmmoCaliber::Shotgun12), 0);
+}
+
+#[test]
+fn taking_ammo_rounds_keeps_the_unused_part_of_a_box() {
+    let defs = ItemDefs::default();
+    let mut inventory = Inventory::default();
+    let caliber = AmmoCaliber::Rifle556;
+    inventory.try_add(stack(ItemId::Ammo556, 2), &defs);
+
+    assert_eq!(inventory.take_ammo_rounds(caliber, 1), 1);
+    assert_eq!(inventory.count(ItemId::Ammo556), 1);
+    assert_eq!(inventory.loose_ammo[caliber.index()], 29);
+    assert_eq!(inventory.ammo_reserve(caliber), 59);
+
+    assert_eq!(inventory.take_ammo_rounds(caliber, 40), 40);
+    assert_eq!(inventory.count(ItemId::Ammo556), 0);
+    assert_eq!(inventory.loose_ammo[caliber.index()], 19);
+    assert_eq!(inventory.ammo_reserve(caliber), 19);
+
+    assert_eq!(inventory.take_ammo_rounds(caliber, 50), 19);
+    assert_eq!(inventory.ammo_reserve(caliber), 0);
+}
+
+#[test]
+fn a_shotgun_box_holds_twenty_shells() {
+    let defs = ItemDefs::default();
+    let mut inventory = Inventory::default();
+    let caliber = AmmoCaliber::Shotgun12;
+    inventory.try_add(stack(ItemId::Ammo12Gauge, 1), &defs);
+
+    assert_eq!(inventory.ammo_reserve(caliber), 20);
+    assert_eq!(inventory.take_ammo_rounds(caliber, 5), 5);
+    assert_eq!(inventory.count(ItemId::Ammo12Gauge), 0);
+    assert_eq!(inventory.loose_ammo[caliber.index()], 15);
+    assert_eq!(inventory.ammo_reserve(caliber), 15);
 }

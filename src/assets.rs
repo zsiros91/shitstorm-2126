@@ -61,9 +61,6 @@ pub struct GameAssets {
 
     // hud --------------------------------------------------------------
     pub ui_panel: Handle<Image>,
-    pub icon_health: Handle<Image>,
-    pub icon_stamina: Handle<Image>,
-    pub icon_ammo: Handle<Image>,
 
     pub font: Handle<Font>,
     pub font_bold: Handle<Font>,
@@ -220,9 +217,6 @@ impl FromWorld for GameAssets {
             hit_marker: load("sprites/hit_marker.png"),
 
             ui_panel: load("sprites/ui_panel.png"),
-            icon_health: load("sprites/icon_health.png"),
-            icon_stamina: load("sprites/icon_stamina.png"),
-            icon_ammo: load("sprites/icon_ammo.png"),
 
             font: assets.load::<Font>("fonts/Silkscreen-Regular.ttf"),
             font_bold: assets.load::<Font>("fonts/Silkscreen-Bold.ttf"),

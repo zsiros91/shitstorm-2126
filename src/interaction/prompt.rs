@@ -11,7 +11,7 @@ use crate::items::ItemId;
 use crate::player::{Player, PlayerOwner};
 use crate::session::SessionState;
 use crate::states::{GameSet, GameState};
-use crate::turret::{Battery, TURRET_AMMO_MAX, TurretState};
+use crate::turret::{Battery, TURRET_AMMO_CALIBER, TURRET_AMMO_MAX, TurretState};
 use crate::ui_theme::{place_world_prompt, world_prompt_root, world_prompt_text};
 
 /// How far below the target's centre the prompt sits, in world units.
@@ -72,9 +72,9 @@ pub(super) fn turret_prompt(
     );
     check(
         state.ammo < TURRET_AMMO_MAX,
-        ItemId::Ammo,
-        "[C] AMMO",
-        "AMMO",
+        TURRET_AMMO_CALIBER.item_id(),
+        "[C] 5.56",
+        "5.56 AMMO",
     );
 
     let mut lines = Vec::new();
@@ -87,7 +87,10 @@ pub(super) fn turret_prompt(
     lines.join("\n")
 }
 
-pub(super) fn partner_prompt(down: bool) -> String {
+pub(super) fn partner_prompt(down: bool, has_medkit: bool) -> String {
+    if !has_medkit {
+        return "NEED MEDKIT".to_string();
+    }
     if down {
         "HOLD [H] REVIVE"
     } else {
@@ -118,7 +121,8 @@ fn update_prompt(
             turret_prompt(health, battery, state, carried?)
         } else {
             let (_, down) = partners.get(entity).ok()?;
-            partner_prompt(down)
+            let has_medkit = carried.is_some_and(|inventory| inventory.count(ItemId::Medkit) > 0);
+            partner_prompt(down, has_medkit)
         };
         let screen = camera
             .world_to_viewport(camera_transform, world - Vec3::Y * OFFSET_BELOW)

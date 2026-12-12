@@ -190,10 +190,11 @@ fn the_panel_takes_a_third_of_the_screen_at_the_largest_scale_that_fits() {
         640.0 - 14.0,
         "a szélesség harmada, a margó nélkül"
     );
-    assert_eq!(full_hd.scale, 3.0);
+    assert_eq!(full_hd.scale, 4.0);
     assert!(Layout::content_height(full_hd.scale) <= 1080.0 - full_hd.top - full_hd.bottom);
     assert!(
-        Layout::content_height(full_hd.scale + 1.0) > 1080.0 - full_hd.top - full_hd.bottom,
+        Layout::content_width(full_hd.scale + 1.0) > full_hd.width
+            || Layout::content_height(full_hd.scale + 1.0) > 1080.0 - full_hd.top - full_hd.bottom,
         "a következő szorzó már nem férne el"
     );
 

@@ -1,8 +1,9 @@
 use bevy::prelude::*;
 use bevy::state::app::StatesPlugin;
 
-use super::{WalkAnim, is_host, player_atlas_index, spawn_rejoined_client};
+use super::{WalkAnim, is_host, player_atlas_index, spawn_rejoined_client, starting_inventory};
 use crate::combat::Health;
+use crate::items::{AmmoCaliber, ItemDefs, ItemId};
 use crate::session::{InviteKey, PlayerSlot, SessionState};
 use crate::states::GameState;
 
@@ -15,6 +16,7 @@ fn rejoined_player_app(session: SessionState) -> App {
         .insert_state(GameState::Playing)
         .insert_resource(session)
         .init_resource::<crate::assets::GameAssets>()
+        .init_resource::<ItemDefs>()
         .add_systems(
             Update,
             spawn_rejoined_client
@@ -138,4 +140,17 @@ fn host_spawns_one_client_player_when_a_guest_rejoins_mid_match() {
         1
     );
     assert!(owners.contains(&PlayerSlot::Host));
+}
+
+#[test]
+fn every_player_starts_with_five_medkits_and_ten_boxes_of_each_starting_caliber() {
+    let inventory = starting_inventory(&ItemDefs::default());
+
+    assert_eq!(inventory.count(ItemId::Medkit), 5);
+    assert_eq!(inventory.count(ItemId::Ammo556), 10);
+    assert_eq!(inventory.count(ItemId::Ammo45Acp), 10);
+    assert_eq!(inventory.count(ItemId::Ammo12Gauge), 0);
+    assert_eq!(inventory.ammo_reserve(AmmoCaliber::Rifle556), 300);
+    assert_eq!(inventory.ammo_reserve(AmmoCaliber::Pistol45), 300);
+    assert_eq!(inventory.ammo_reserve(AmmoCaliber::Shotgun12), 0);
 }

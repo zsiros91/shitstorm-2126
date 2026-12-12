@@ -6,7 +6,8 @@
 //!    `outline` highlights it.
 //! 3. `apply` (host / offline only) turns each player's intent into changes on the
 //!    nearest valid target. A guest's intent travels inside `PlayerInput`, and the
-//!    results come back through replicated `Health`, `TurretState` and `Battery`.
+//!    results come back through replicated `Health`, `Inventory`, `TurretState` and
+//!    `Battery`.
 
 mod apply;
 mod channel;
