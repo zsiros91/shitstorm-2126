@@ -8,7 +8,7 @@ use bevy_replicon::shared::replication::{
     registry::{ctx::WriteCtx, rule_fns::RuleFns},
 };
 
-use crate::arena::y_sort;
+use crate::arena::{Arena, y_sort};
 use crate::collision::{Collider, StaticColliders};
 use crate::combat::Dead;
 use crate::interaction::InteractIntent;
@@ -80,6 +80,7 @@ pub(super) fn ignore_server_write<C: Component>(
 pub(super) fn add_systems(app: &mut App) {
     // Prediction collides against the same static grid the host uses.
     app.init_resource::<StaticColliders>()
+        .init_resource::<Arena>()
         .init_resource::<ClientInputSeq>()
         .add_systems(PreUpdate, interpolate_remote.after(ClientSystems::Receive))
         .add_systems(
@@ -192,6 +193,7 @@ fn client_predict_player(
         (With<Player>, Without<Dead>),
     >,
     colliders: Res<StaticColliders>,
+    arena: Res<Arena>,
     mut nearby: Local<Vec<(Vec2, Collider)>>,
 ) {
     for (
@@ -234,6 +236,7 @@ fn client_predict_player(
                     &mut velocity,
                     input,
                     &colliders,
+                    arena.half,
                     &mut nearby,
                 );
             }
@@ -244,6 +247,7 @@ fn client_predict_player(
                 &mut velocity,
                 latest,
                 &colliders,
+                arena.half,
                 &mut nearby,
             );
         }
@@ -264,6 +268,7 @@ fn predict_step(
     velocity: &mut MoveVelocity,
     input: &PlayerInput,
     colliders: &StaticColliders,
+    arena_half: Vec2,
     nearby: &mut Vec<(Vec2, Collider)>,
 ) -> bool {
     let intent = MoveIntent {
@@ -283,6 +288,7 @@ fn predict_step(
         &intent,
         PLAYER_BODY_RADIUS,
         input.dt,
+        arena_half,
         nearby,
     )
     .sprinting

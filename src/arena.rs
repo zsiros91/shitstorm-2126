@@ -1,32 +1,40 @@
-use bevy::prelude::*;
+use std::collections::HashSet;
 
-use crate::assets::GameAssets;
-use crate::collision::{Collider, StaticCollider};
-use crate::states::GameState;
-use bake::Stamp;
+use bevy::prelude::*;
+use bevy_ecs_ldtk::prelude::{
+    IntGridRendering, LdtkPlugin, LdtkProject, LdtkSettings, LdtkWorldBundle, LevelBackground,
+    LevelSelection, SpawnExclusions,
+};
 use vleue_navigator::prelude::{
     NavMeshSettings, NavMeshUpdateMode, PrimitiveObstacle, Triangulation,
 };
 
-mod bake;
+use crate::collision::{Collider, StaticCollider};
+use crate::states::GameState;
 
-pub const TILE: f32 = 16.0;
-pub const MAP_W: i32 = 64;
-pub const MAP_H: i32 = 48;
-pub const HALF: Vec2 = Vec2::new(MAP_W as f32 * TILE * 0.5, MAP_H as f32 * TILE * 0.5);
-pub const PLAYER_SPAWN: Vec2 = Vec2::new(-16.0, -204.0);
-pub const PLAYER_SPAWNS: [Vec2; 2] = [PLAYER_SPAWN, Vec2::new(16.0, -204.0)];
+mod map;
+pub(crate) use map::MapLayout;
 
-// z layers ---------------------------------------------------------------
-/// Runtime decals (blood, scorch marks) sit just above the baked ground at z 0.
-pub const Z_DECAL: f32 = 0.5;
+const Y_SORT_ANCHOR: f32 = 384.0;
+
+/// Runtime decals (blood, scorch marks) sit above both ground tilemap layers.
+pub const Z_DECAL: f32 = 1.5;
 pub const Z_DARK: f32 = 100.0;
 pub const Z_BRIGHT: f32 = 150.0;
 pub const ACTOR_SORT_OFFSET: f32 = 18.0;
 
 /// Actors and props sort slightly by y so southern things draw on top.
 pub fn y_sort(y: f32) -> f32 {
-    2.0 + (HALF.y - y) * 0.0005
+    2.0 + (Y_SORT_ANCHOR - y) * 0.0005
+}
+
+fn screen_cell(center: Vec2) -> IVec2 {
+    IVec2::new(center.x.round() as i32, center.y.round() as i32)
+}
+
+fn wall_tile_sort_y(center_y: f32, grid: f32, top_assembly: bool) -> f32 {
+    let anchor = if top_assembly { grid * 1.5 } else { grid * 0.5 };
+    y_sort(center_y - anchor)
 }
 
 #[derive(Component)]
@@ -39,7 +47,9 @@ pub struct Arena {
 
 impl Default for Arena {
     fn default() -> Self {
-        Self { half: HALF }
+        Self {
+            half: MapLayout::default().half,
+        }
     }
 }
 
@@ -47,12 +57,26 @@ pub struct ArenaPlugin;
 
 impl Plugin for ArenaPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Arena>()
-            .init_resource::<bake::GroundTexture>()
-            .add_systems(OnEnter(GameState::Playing), spawn_arena)
+        let map = MapLayout::load(&crate::asset_path());
+        app.insert_resource(Arena { half: map.half })
+            .insert_resource(map)
+            .insert_resource(LevelSelection::index(0))
+            .add_plugins(LdtkPlugin)
+            .insert_resource(LdtkSettings {
+                level_background: LevelBackground::Nonexistent,
+                int_grid_rendering: IntGridRendering::Colorful,
+                exclusions: SpawnExclusions {
+                    layer_identifiers: vec![
+                        "Collisions".to_string(),
+                        "Wall_tops".to_string(),
+                        "Entities".to_string(),
+                    ],
+                },
+                ..default()
+            })
             .add_systems(
-                Update,
-                bake::ensure_baked_ground.run_if(in_state(GameState::Playing)),
+                OnEnter(GameState::Playing),
+                (spawn_ldtk_world, spawn_arena, spawn_wall_tiles),
             );
     }
 }
@@ -67,169 +91,6 @@ pub fn random_edge_point(arena: &Arena, margin: f32) -> Vec2 {
     }
 }
 
-/// Deterministic per-cell hash so the map looks identical every run.
-fn hash(a: i32, b: i32) -> u32 {
-    let mut x = (a as u32).wrapping_mul(0x9E37_79B9) ^ (b as u32).wrapping_mul(0x85EB_CA6B);
-    x ^= x >> 16;
-    x = x.wrapping_mul(0x7FEB_352D);
-    x ^= x >> 15;
-    x = x.wrapping_mul(0x846C_A68B);
-    x ^ (x >> 16)
-}
-
-fn wp(col: i32, row: i32) -> Vec2 {
-    Vec2::new(
-        -HALF.x + col as f32 * TILE + TILE * 0.5,
-        -HALF.y + row as f32 * TILE + TILE * 0.5,
-    )
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Ground {
-    Sand,
-    Dirt,
-    Gravel,
-    Drygrass,
-    Asphalt,
-    DoubleH,
-    DoubleV,
-    CrossH,
-    CrossV,
-    Sidewalk,
-    Checker,
-    Wood,
-    Concrete,
-}
-
-fn in_rect(
-    col: i32,
-    row: i32,
-    cols: std::ops::RangeInclusive<i32>,
-    rows: std::ops::RangeInclusive<i32>,
-) -> bool {
-    cols.contains(&col) && rows.contains(&row)
-}
-
-const STORE_COLS: std::ops::RangeInclusive<i32> = 6..=23;
-const STORE_ROWS: std::ops::RangeInclusive<i32> = 30..=44;
-const SHOP_COLS: std::ops::RangeInclusive<i32> = 46..=58;
-const SHOP_ROWS: std::ops::RangeInclusive<i32> = 35..=44;
-
-/// Fixed weapon spots: the middle of the ruined store and of the gas station shop,
-/// so finding a better weapon means going inside.
-pub fn weapon_spots() -> [Vec2; 2] {
-    let middle = |cols: std::ops::RangeInclusive<i32>, rows: std::ops::RangeInclusive<i32>| {
-        (wp(*cols.start(), *rows.start()) + wp(*cols.end(), *rows.end())) * 0.5
-    };
-    [middle(STORE_COLS, STORE_ROWS), middle(SHOP_COLS, SHOP_ROWS)]
-}
-
-fn ground_at(col: i32, row: i32) -> Ground {
-    let on_hw = (21..=27).contains(&row);
-    let on_vt = (28..=34).contains(&col);
-
-    // ruined store interior (NW block)
-    if in_rect(col, row, 7..=22, 31..=43) {
-        return if col <= 11 && row >= 40 {
-            Ground::Wood
-        } else {
-            Ground::Checker
-        };
-    }
-    // gas station shop interior (NE block)
-    if in_rect(col, row, 47..=57, 36..=43) {
-        return Ground::Checker;
-    }
-    // gas station forecourt
-    if in_rect(col, row, 36..=61, 30..=44) {
-        return Ground::Concrete;
-    }
-
-    if on_hw || on_vt {
-        if on_hw && (col == 26 || col == 27 || col == 35 || col == 36) {
-            return Ground::CrossH;
-        }
-        if on_vt && (row == 19 || row == 20 || row == 28 || row == 29) {
-            return Ground::CrossV;
-        }
-        if on_hw && on_vt {
-            return Ground::Asphalt;
-        }
-        if on_hw {
-            return if row == 24 {
-                Ground::DoubleH
-            } else {
-                Ground::Asphalt
-            };
-        }
-        return if col == 31 {
-            Ground::DoubleV
-        } else {
-            Ground::Asphalt
-        };
-    }
-
-    if (row == 20 || row == 28) && !on_vt {
-        return Ground::Sidewalk;
-    }
-    if (col == 27 || col == 35) && !on_hw {
-        return Ground::Sidewalk;
-    }
-
-    // patchy desert terrain: region noise plus per-cell speckle
-    let region = hash(col / 3, row / 3) % 24;
-    let base = match region {
-        0..=11 => Ground::Sand,
-        12..=16 => Ground::Dirt,
-        17..=19 => Ground::Gravel,
-        _ => Ground::Drygrass,
-    };
-    let speck = hash(col + 71, row * 3 + 5) % 32;
-    if speck == 0 {
-        Ground::Dirt
-    } else if speck == 1 {
-        Ground::Gravel
-    } else {
-        base
-    }
-}
-
-fn is_wall_cell(col: i32, row: i32) -> Option<&'static str> {
-    // ruined brick store: perimeter with a collapsed south entrance
-    if in_rect(col, row, STORE_COLS, STORE_ROWS) {
-        let perimeter = col == 6 || col == 23 || row == 30 || row == 44;
-        if perimeter {
-            if row == 30 && (13..=15).contains(&col) {
-                return None;
-            }
-            return Some(if hash(col, row) % 10 < 3 {
-                "brick_broken"
-            } else {
-                "brick"
-            });
-        }
-        return None;
-    }
-    // gas station shop: perimeter with a west doorway
-    if in_rect(col, row, SHOP_COLS, SHOP_ROWS) {
-        let perimeter = col == 46 || col == 58 || row == 35 || row == 44;
-        if perimeter {
-            if col == 46 && (39..=41).contains(&row) {
-                return None;
-            }
-            let h = hash(col + 9, row + 4) % 10;
-            return Some(if h < 2 {
-                "metal"
-            } else if h < 5 {
-                "concrete_broken"
-            } else {
-                "concrete"
-            });
-        }
-    }
-    None
-}
-
 fn navigation_obstacle(collider: Collider) -> PrimitiveObstacle {
     match collider {
         Collider::Circle { radius } => PrimitiveObstacle::Circle(Circle::new(radius)),
@@ -239,67 +100,23 @@ fn navigation_obstacle(collider: Collider) -> PrimitiveObstacle {
     }
 }
 
-fn ground_image(assets: &GameAssets, ground: Ground, col: i32, row: i32) -> Handle<Image> {
-    let h = hash(col + 13, row + 29);
-    match ground {
-        Ground::Sand => assets.tiles_sand[(h % 3) as usize].clone(),
-        Ground::Dirt => assets.tiles_dirt[(h % 3) as usize].clone(),
-        Ground::Gravel => assets.tiles_gravel[(h % 2) as usize].clone(),
-        Ground::Drygrass => assets.tiles_drygrass[(h % 2) as usize].clone(),
-        Ground::Asphalt => assets.tiles_asphalt[(h % 3) as usize].clone(),
-        Ground::DoubleH => assets.road_double_h.clone(),
-        Ground::DoubleV => assets.road_double_v.clone(),
-        Ground::CrossH => assets.road_cross_h.clone(),
-        Ground::CrossV => assets.road_cross_v.clone(),
-        Ground::Sidewalk => assets.tiles_sidewalk[(h % 2) as usize].clone(),
-        Ground::Checker => assets.tiles_checker[(h % 2) as usize].clone(),
-        Ground::Wood => assets.tiles_wood[(h % 2) as usize].clone(),
-        Ground::Concrete => assets.tiles_concrete[(h % 2) as usize].clone(),
-    }
+fn spawn_ldtk_world(mut commands: Commands, asset_server: Res<AssetServer>, map: Res<MapLayout>) {
+    commands.spawn((
+        LdtkWorldBundle {
+            ldtk_handle: asset_server.load::<LdtkProject>(map::MAP_ASSET_PATH).into(),
+            transform: Transform::from_xyz(-map.half.x, -map.half.y, 0.0),
+            ..default()
+        },
+        DespawnOnExit(GameState::Playing),
+    ));
 }
 
-fn wall_image(assets: &GameAssets, kind: &str, col: i32, row: i32) -> Handle<Image> {
-    let h = hash(col + 5, row + 17);
-    match kind {
-        "brick" => assets.walls_brick[(h % 2) as usize].clone(),
-        "brick_broken" => assets.walls_brick_broken[(h % 2) as usize].clone(),
-        "concrete" => assets.walls_concrete[(h % 2) as usize].clone(),
-        "concrete_broken" => assets.wall_concrete_broken.clone(),
-        _ => assets.walls_metal[(h % 2) as usize].clone(),
-    }
-}
-
-fn decal(
-    stamps: &mut Vec<Stamp>,
-    image: Handle<Image>,
-    center: Vec2,
-    size: f32,
-    rotation: f32,
-    alpha: f32,
-) {
-    stamps.push(Stamp {
-        image,
-        center,
-        size,
-        rotation,
-        alpha,
-    });
-}
-
-/// Every wall cell of the ruined buildings with its wall kind.
-fn wall_cells() -> impl Iterator<Item = (i32, i32, &'static str)> {
-    [(STORE_COLS, STORE_ROWS), (SHOP_COLS, SHOP_ROWS)]
-        .into_iter()
-        .flat_map(|(cols, rows)| cols.flat_map(move |col| rows.clone().map(move |row| (col, row))))
-        .filter_map(|(col, row)| is_wall_cell(col, row).map(|kind| (col, row, kind)))
-}
-
-fn spawn_arena(mut commands: Commands, assets: Res<GameAssets>) {
+fn spawn_arena(mut commands: Commands, map: Res<MapLayout>) {
     let map_edges = [
-        Vec2::new(-HALF.x, -HALF.y),
-        Vec2::new(HALF.x, -HALF.y),
-        Vec2::new(HALF.x, HALF.y),
-        Vec2::new(-HALF.x, HALF.y),
+        Vec2::new(-map.half.x, -map.half.y),
+        Vec2::new(map.half.x, -map.half.y),
+        Vec2::new(map.half.x, map.half.y),
+        Vec2::new(-map.half.x, map.half.y),
     ];
     commands.spawn((
         NavMeshSettings {
@@ -313,25 +130,10 @@ fn spawn_arena(mut commands: Commands, assets: Res<GameAssets>) {
         DespawnOnExit(GameState::Playing),
     ));
 
-    // The ground itself (tiles and decals) is baked into one texture, see `bake`.
-
-    // -----------------------------------------------------------------
-    // ruined building walls
-    // -----------------------------------------------------------------
-    for (col, row, kind) in wall_cells() {
-        let position = wp(col, row);
-        let wall_collider = Collider::aabb(Vec2::splat(TILE * 0.5));
+    let wall_collider = Collider::aabb(Vec2::splat(map.grid_size * 0.5));
+    for wall in &map.walls {
         commands.spawn((
-            Sprite {
-                image: wall_image(&assets, kind, col, row),
-                custom_size: Some(Vec2::splat(TILE + 1.0)),
-                ..default()
-            },
-            Transform::from_xyz(
-                position.x,
-                position.y,
-                y_sort(position.y - (TILE + 1.0) * 0.5),
-            ),
+            Transform::from_xyz(wall.center.x, wall.center.y, 0.0),
             StaticCollider(wall_collider),
             navigation_obstacle(wall_collider),
             NavigationObstacle,
@@ -340,143 +142,47 @@ fn spawn_arena(mut commands: Commands, assets: Res<GameAssets>) {
     }
 }
 
-/// The static ground layout in draw order: tiles first, then decals on top.
-fn ground_stamps(assets: &GameAssets) -> Vec<Stamp> {
-    let half_turn = std::f32::consts::FRAC_PI_2;
-    let mut stamps = Vec::with_capacity((MAP_W * MAP_H) as usize * 3 / 2);
-
-    // -----------------------------------------------------------------
-    // ground tiles
-    // -----------------------------------------------------------------
-    for col in 0..MAP_W {
-        for row in 0..MAP_H {
-            stamps.push(Stamp {
-                image: ground_image(assets, ground_at(col, row), col, row),
-                center: wp(col, row),
-                size: TILE,
-                rotation: 0.0,
-                alpha: 1.0,
-            });
-        }
-    }
-
-    // rubble at the foot of broken walls
-    for (col, row, kind) in wall_cells() {
-        if kind.contains("broken") && hash(col + 3, row + 8).is_multiple_of(2) {
-            decal(
-                &mut stamps,
-                assets.decal_rubble[(hash(col, row) % 2) as usize].clone(),
-                wp(col, row) + Vec2::new(0.0, -14.0),
-                34.0,
-                0.0,
-                0.95,
-            );
-        }
-    }
-
-    let p = |c: i32, r: i32| wp(c, r);
-
-    // -----------------------------------------------------------------
-    // scattered ground decals
-    // -----------------------------------------------------------------
-    let near_wall = |col: i32, row: i32| -> bool {
-        (STORE_COLS.start() - 2..=STORE_COLS.end() + 2).contains(&col)
-            && (STORE_ROWS.start() - 2..=STORE_ROWS.end() + 2).contains(&row)
-            || (SHOP_COLS.start() - 2..=SHOP_COLS.end() + 2).contains(&col)
-                && (SHOP_ROWS.start() - 2..=SHOP_ROWS.end() + 2).contains(&row)
+fn spawn_wall_tiles(mut commands: Commands, asset_server: Res<AssetServer>, map: Res<MapLayout>) {
+    let Some(tileset_path) = &map.tileset_path else {
+        return;
     };
-
-    for col in 0..MAP_W {
-        for row in 0..MAP_H {
-            let h1 = hash(col, row);
-            let h2 = hash(col + 401, row + 77);
-            let h3 = hash(col.wrapping_sub(133), row * 5 + 3);
-            let ground = ground_at(col, row);
-            let position = wp(col, row) + Vec2::new((h2 % 13) as f32 - 6.0, (h3 % 13) as f32 - 6.0);
-            let rotation = ((h1 >> 4) % 4) as f32 * half_turn;
-
-            let is_road = matches!(ground, Ground::Asphalt | Ground::DoubleH | Ground::DoubleV);
-            let is_open = matches!(ground, Ground::Sand | Ground::Drygrass | Ground::Dirt);
-
-            if h1 % 100 < 11 {
-                decal(
-                    &mut stamps,
-                    assets.decal_leaf[(h2 % 2) as usize].clone(),
-                    position,
-                    32.0,
-                    rotation,
-                    0.9,
-                );
-            }
-            if is_open && h2 % 100 < 17 {
-                decal(
-                    &mut stamps,
-                    assets.decal_grass[(h3 % 2) as usize].clone(),
-                    position,
-                    32.0,
-                    rotation,
-                    0.95,
-                );
-            }
-            if near_wall(col, row) && h3 % 100 < 34 {
-                decal(
-                    &mut stamps,
-                    assets.decal_rubble[(h1 % 2) as usize].clone(),
-                    position,
-                    32.0,
-                    rotation,
-                    0.95,
-                );
-            } else if h1 % 100 < 3 {
-                decal(
-                    &mut stamps,
-                    assets.decal_rubble[(h2 % 2) as usize].clone(),
-                    position,
-                    32.0,
-                    rotation,
-                    0.85,
-                );
-            }
-            if is_road && h1 % 100 < 3 {
-                decal(
-                    &mut stamps,
-                    assets.decal_oil.clone(),
-                    position,
-                    32.0,
-                    rotation,
-                    0.9,
-                );
-            }
-        }
+    let image = asset_server.load::<Image>(tileset_path.clone());
+    let grid = map.grid_size;
+    let top_cells: HashSet<IVec2> = map
+        .wall_tops
+        .iter()
+        .map(|tile| screen_cell(tile.center))
+        .collect();
+    for tile in map.wall_faces.iter().chain(map.wall_tops.iter()) {
+        let top_assembly = top_cells.contains(&screen_cell(tile.center));
+        commands.spawn((
+            Sprite {
+                image: image.clone(),
+                rect: Some(Rect::new(
+                    tile.src.x as f32,
+                    tile.src.y as f32,
+                    tile.src.x as f32 + grid,
+                    tile.src.y as f32 + grid,
+                )),
+                custom_size: Some(Vec2::splat(grid)),
+                flip_x: tile.flip_x,
+                flip_y: tile.flip_y,
+                color: Color::srgba(1.0, 1.0, 1.0, tile.alpha),
+                ..default()
+            },
+            Transform::from_xyz(
+                tile.center.x,
+                tile.center.y,
+                wall_tile_sort_y(tile.center.y, grid, top_assembly) + tile.stack as f32 * 0.000001,
+            ),
+            DespawnOnExit(GameState::Playing),
+        ));
     }
-
-    // story decals: something went down here
-    decal(
-        &mut stamps,
-        assets.decal_blood[0].clone(),
-        p(18, 14),
-        36.0,
-        0.0,
-        0.95,
+    info!(
+        "Spawned {} wall faces and {} wall tops",
+        map.wall_faces.len(),
+        map.wall_tops.len()
     );
-    decal(
-        &mut stamps,
-        assets.decal_blood[1].clone(),
-        p(50, 10),
-        36.0,
-        1.7,
-        0.95,
-    );
-    decal(
-        &mut stamps,
-        assets.decal_blood[0].clone(),
-        p(33, 38),
-        32.0,
-        3.1,
-        0.9,
-    );
-
-    stamps
 }
 
 #[cfg(test)]

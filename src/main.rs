@@ -49,7 +49,7 @@ use crate::states::{GameSet, GameState, Paused};
 /// which makes Bevy look for `target/debug/assets`. Prefer the project assets directory
 /// that was baked in at compile time (development), then an `assets` folder next to the
 /// executable (packaged builds, any platform), and finally a relative `assets` folder.
-fn asset_path() -> String {
+pub(crate) fn asset_path() -> String {
     if let Ok(root) = std::env::var("BEVY_ASSET_ROOT") {
         return format!("{root}/assets");
     }

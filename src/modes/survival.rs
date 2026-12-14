@@ -542,11 +542,12 @@ fn spawn_due_enemies(
         let Some(kind) = subwave.pending.pop_front() else {
             continue;
         };
+        let clearance = 340.0_f32.min(arena.half.x.max(arena.half.y));
         let mut position = random_edge_point(arena, 40.0);
         for _ in 0..6 {
             if player_positions
                 .iter()
-                .all(|player| position.distance(*player) > 340.0)
+                .all(|player| position.distance(*player) > clearance)
             {
                 break;
             }

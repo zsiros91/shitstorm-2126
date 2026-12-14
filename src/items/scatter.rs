@@ -6,7 +6,7 @@ use rand::rngs::StdRng;
 use rand::{Rng, RngExt, SeedableRng};
 
 use super::{GroundItem, GroundWeapon, ItemId, ItemStack, spawn_ground_item, spawn_ground_weapon};
-use crate::arena::{Arena, PLAYER_SPAWNS, weapon_spots};
+use crate::arena::{Arena, MapLayout};
 use crate::collision::{Collider, StaticColliders, circle_aabb_pushout};
 use crate::player::Player;
 use crate::session::SessionState;
@@ -202,17 +202,18 @@ pub(super) fn scatter_items(
     mut state: ResMut<ScatterState>,
     seed: Res<ItemSeed>,
     arena: Res<Arena>,
+    map: Res<MapLayout>,
     colliders: Res<StaticColliders>,
     mut nearby: Local<Vec<(Vec2, Collider)>>,
 ) {
     state.done = true;
-    let weapon_spots = weapon_spots();
-    for position in weapon_spots {
-        spawn_ground_weapon(&mut commands, WeaponItem::full(FIXED_WEAPON), position);
+    let weapon_spots = map.weapon_spots.clone();
+    for position in &weapon_spots {
+        spawn_ground_weapon(&mut commands, WeaponItem::full(FIXED_WEAPON), *position);
     }
 
-    let mut avoid = PLAYER_SPAWNS.to_vec();
-    avoid.extend(weapon_spots);
+    let mut avoid = map.player_spawns.to_vec();
+    avoid.extend(weapon_spots.iter().copied());
     let rng = state.rng.insert(seed.rng());
     let plan = plan_scatter(
         rng,
@@ -253,12 +254,13 @@ pub(super) fn resupply_items(
     }
     let player_points: Vec<Vec2> = players.iter().map(|t| t.translation.truncate()).collect();
     let rng = state.rng.get_or_insert_with(|| seed.rng());
+    let avoid_distance = RESUPPLY_AVOID_DISTANCE.min(arena.half.x.max(arena.half.y));
     let plan = plan_scatter(
         rng,
         ITEM_COUNT - existing.len(),
         arena.half,
         &player_points,
-        RESUPPLY_AVOID_DISTANCE,
+        avoid_distance,
         |position| {
             existing
                 .iter()

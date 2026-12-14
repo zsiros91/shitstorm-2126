@@ -5,7 +5,7 @@ use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 use serde::{Deserialize, Serialize};
 
-use crate::arena::{PLAYER_SPAWNS, y_sort};
+use crate::arena::{Arena, MapLayout, y_sort};
 use crate::assets::GameAssets;
 use crate::camera::OffscreenRenderCamera;
 use crate::collision::{Collider, StaticColliders, move_circle_with_collisions};
@@ -238,6 +238,7 @@ fn spawn_players(
     assets: Res<GameAssets>,
     session: Res<SessionState>,
     defs: Res<ItemDefs>,
+    map: Res<MapLayout>,
     players: Query<&PlayerOwner>,
 ) {
     let slots: &[PlayerSlot] = match session.role {
@@ -248,7 +249,14 @@ fn spawn_players(
 
     for &slot in slots {
         if !players.iter().any(|owner| owner.0 == slot) {
-            spawn_player(&mut commands, &assets, &defs, slot, session.local_slot);
+            spawn_player(
+                &mut commands,
+                &assets,
+                &defs,
+                &map,
+                slot,
+                session.local_slot,
+            );
         }
     }
 }
@@ -258,6 +266,7 @@ fn spawn_rejoined_client(
     assets: Res<GameAssets>,
     session: Res<SessionState>,
     defs: Res<ItemDefs>,
+    map: Res<MapLayout>,
     players: Query<&PlayerOwner>,
 ) {
     let client_is_expected = session
@@ -269,6 +278,7 @@ fn spawn_rejoined_client(
             &mut commands,
             &assets,
             &defs,
+            &map,
             PlayerSlot::Client,
             session.local_slot,
         );
@@ -289,10 +299,11 @@ fn spawn_player(
     commands: &mut Commands,
     assets: &GameAssets,
     defs: &ItemDefs,
+    map: &MapLayout,
     slot: PlayerSlot,
     local_slot: PlayerSlot,
 ) {
-    let position = PLAYER_SPAWNS[slot as usize];
+    let position = map.player_spawns[slot as usize];
     let loadout = starting_inventory(defs);
     let Some(in_hand) = loadout.active() else {
         return;
@@ -492,6 +503,7 @@ pub(crate) fn player_move(
     time: Res<Time>,
     mut commands: Commands,
     assets: Res<GameAssets>,
+    arena: Res<Arena>,
     mut fx: ResMut<FxOutbox>,
     mut players: Query<
         (
@@ -555,6 +567,7 @@ pub(crate) fn player_move(
                 &intent,
                 collider.radius(),
                 dt,
+                arena.half,
                 &nearby,
             );
 
@@ -601,6 +614,7 @@ pub(crate) fn step_player_motion(
     intent: &MoveIntent,
     radius: f32,
     dt: f32,
+    arena_half: Vec2,
     static_colliders: &[(Vec2, Collider)],
 ) -> PlayerStep {
     let moving = intent.dir.length_squared() > 0.0;
@@ -629,7 +643,7 @@ pub(crate) fn step_player_motion(
         static_colliders,
     );
 
-    let arena_half = crate::arena::HALF - Vec2::splat(radius + 4.0);
+    let arena_half = arena_half - Vec2::splat(radius + 4.0);
     next.x = next.x.clamp(-arena_half.x, arena_half.x);
     next.y = next.y.clamp(-arena_half.y, arena_half.y);
     transform.translation.x = next.x;

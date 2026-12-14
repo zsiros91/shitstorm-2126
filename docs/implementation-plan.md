@@ -75,11 +75,10 @@ Scope: all findings from the static-analysis review of the current working tree.
 - Avoid repeated `line_blocked` calls for all steering candidates when a navmesh path exists.
 - Keep navmesh repaths staggered and measure with 40 enemies plus turret spam.
 
-### 13. Measure startup hitch
+### 13. Arena startup load
 
-- `src/arena.rs:305-320,376-438`: measure `spawn_arena` duration first.
-- If the hitch exceeds 100ms, spawn tiles and decals in chunks over frames or introduce a tilemap/chunk-sprite approach.
-- Otherwise document the one-time hitch and defer.
+- `src/arena.rs`: the LDtk project is loaded once by `bevy_ecs_ldtk` and the layout is parsed synchronously in `src/arena/map.rs` at startup.
+- Measure `spawn_arena` and the first LDtk level spawn; if the hitch is noticeable, stream level spawning instead of blocking.
 
 ## Phase 3 — Caveats, docs, and polish
 

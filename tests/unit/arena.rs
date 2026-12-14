@@ -1,47 +1,12 @@
-use bevy::asset::RenderAssetUsages;
+use std::collections::HashSet;
+
 use bevy::prelude::*;
-use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use bevy_ecs_ldtk::ldtk::{EntityInstance, LdtkJson};
 
-use super::bake::{BAKE_SCALE, Stamp, composite};
-use super::{HALF, MAP_H, MAP_W, y_sort};
-
-const RED: [u8; 4] = [255, 0, 0, 255];
-const GREEN: [u8; 4] = [0, 255, 0, 255];
-const BLUE: [u8; 4] = [0, 0, 255, 255];
-const WHITE: [u8; 4] = [255, 255, 255, 255];
-
-/// A 2x2 image, rows top to bottom.
-fn quad(images: &mut Assets<Image>, texels: [[u8; 4]; 4]) -> Handle<Image> {
-    images.add(Image::new(
-        Extent3d {
-            width: 2,
-            height: 2,
-            depth_or_array_layers: 1,
-        },
-        TextureDimension::D2,
-        texels.concat(),
-        TextureFormat::Rgba8UnormSrgb,
-        RenderAssetUsages::default(),
-    ))
-}
-
-fn stamp(image: &Handle<Image>, center: Vec2, rotation: f32, alpha: f32) -> Stamp {
-    Stamp {
-        image: image.clone(),
-        center,
-        size: 1.0,
-        rotation,
-        alpha,
-    }
-}
-
-fn texel(image: &Image, x: u32, y: u32) -> [u8; 4] {
-    image.get_color_at(x, y).unwrap().to_srgba().to_u8_array()
-}
-
-/// A canvas 2x2 world units (4x4 texels); the stamp fills its top-left quarter.
-const HALF_CANVAS: Vec2 = Vec2::splat(1.0);
-const TOP_LEFT: Vec2 = Vec2::new(-0.5, 0.5);
+use super::map::{
+    MapLayout, cell_center, entity_center, pair_player_spawns, resolve_asset_path, tile_center,
+};
+use super::{Z_DECAL, screen_cell, wall_tile_sort_y, y_sort};
 
 #[test]
 fn lower_world_y_sorts_in_front() {
@@ -49,85 +14,172 @@ fn lower_world_y_sorts_in_front() {
 }
 
 #[test]
-fn the_baked_ground_covers_the_whole_map_at_full_texel_detail() {
-    let mut images = Assets::<Image>::default();
-    let tile = quad(&mut images, [RED; 4]);
+fn actors_sort_above_the_ground_and_decals() {
+    assert!(y_sort(0.0) > Z_DECAL);
+    assert!(y_sort(-384.0) > Z_DECAL);
+}
 
-    let image = composite(&[], HALF, &images).unwrap();
-    assert_eq!(image.width(), (MAP_W as f32 * 16.0 * BAKE_SCALE) as u32);
-    assert_eq!(image.height(), (MAP_H as f32 * 16.0 * BAKE_SCALE) as u32);
-
-    let single = composite(&[stamp(&tile, TOP_LEFT, 0.0, 1.0)], HALF_CANVAS, &images).unwrap();
-    assert_eq!(texel(&single, 0, 0), RED);
-    assert_eq!(texel(&single, 1, 1), RED);
-    assert_eq!(texel(&single, 2, 0)[3], 0, "nothing outside the stamp");
+#[test]
+fn ldtk_cells_convert_to_top_left_world_coordinates() {
+    let half = Vec2::new(512.0, 384.0);
     assert_eq!(
-        texel(&single, 0, 2)[3],
-        0,
-        "world y is up, image rows go down"
+        cell_center(0, 0, 16.0, 0, 0, half),
+        Vec2::new(-504.0, 376.0)
+    );
+    assert_eq!(
+        cell_center(63, 47, 16.0, 0, 0, half),
+        Vec2::new(504.0, -376.0)
     );
 }
 
 #[test]
-fn stamps_are_rotated_like_the_sprites_were() {
-    let mut images = Assets::<Image>::default();
-    let corners = quad(&mut images, [RED, GREEN, BLUE, WHITE]);
-
-    let upright = composite(&[stamp(&corners, TOP_LEFT, 0.0, 1.0)], HALF_CANVAS, &images).unwrap();
+fn wall_tops_apply_their_layer_vertical_offset() {
+    let half = Vec2::splat(128.0);
     assert_eq!(
-        [
-            texel(&upright, 0, 0),
-            texel(&upright, 1, 0),
-            texel(&upright, 0, 1),
-            texel(&upright, 1, 1)
-        ],
-        [RED, GREEN, BLUE, WHITE]
-    );
-
-    // A quarter turn counter-clockwise moves the top-right corner to the top-left.
-    let turned = composite(
-        &[stamp(&corners, TOP_LEFT, std::f32::consts::FRAC_PI_2, 1.0)],
-        HALF_CANVAS,
-        &images,
-    )
-    .unwrap();
-    assert_eq!(
-        [
-            texel(&turned, 0, 0),
-            texel(&turned, 1, 0),
-            texel(&turned, 0, 1),
-            texel(&turned, 1, 1)
-        ],
-        [GREEN, WHITE, RED, BLUE]
+        tile_center(IVec2::new(32, 16), 0, -16, 16.0, half),
+        Vec2::new(-88.0, 120.0)
     );
 }
 
 #[test]
-fn translucent_decals_blend_over_the_tiles_in_linear_space() {
-    let mut images = Assets::<Image>::default();
-    let tile = quad(&mut images, [RED; 4]);
-    let decal = quad(&mut images, [WHITE; 4]);
-
-    let image = composite(
-        &[
-            stamp(&tile, TOP_LEFT, 0.0, 1.0),
-            stamp(&decal, TOP_LEFT, 0.0, 0.5),
-        ],
-        HALF_CANVAS,
-        &images,
-    )
-    .unwrap();
-
-    let color = image.get_color_at(0, 0).unwrap().to_linear();
-    assert!((color.red - 1.0).abs() < 0.01);
-    assert!((color.green - 0.5).abs() < 0.01, "green {}", color.green);
-    assert!((color.alpha - 1.0).abs() < 0.01);
+fn entity_positions_match_the_plugin_pivot_conversion() {
+    let entity = EntityInstance {
+        px: IVec2::new(40, 50),
+        width: 30,
+        height: 50,
+        pivot: Vec2::new(1.0, 1.0),
+        ..default()
+    };
+    assert_eq!(
+        entity_center(&entity, 100, Vec2::ZERO),
+        Vec2::new(25.0, 75.0)
+    );
 }
 
 #[test]
-fn baking_waits_until_every_source_image_is_loaded() {
-    let images = Assets::<Image>::default();
-    let missing = Handle::<Image>::default();
+fn player_spawns_pair_left_to_right() {
+    let half = Vec2::new(512.0, 384.0);
+    let spawns = pair_player_spawns(vec![Vec2::new(100.0, 0.0), Vec2::new(-100.0, 10.0)], half);
+    assert_eq!(spawns, [Vec2::new(-100.0, 10.0), Vec2::new(100.0, 0.0)]);
+}
 
-    assert!(composite(&[stamp(&missing, TOP_LEFT, 0.0, 1.0)], HALF_CANVAS, &images).is_none());
+#[test]
+fn a_single_player_spawn_gets_a_mirrored_partner() {
+    let half = Vec2::new(512.0, 384.0);
+    let spawns = pair_player_spawns(vec![Vec2::new(-64.0, 20.0)], half);
+    assert_eq!(spawns[0], Vec2::new(-64.0, 20.0));
+    assert_eq!(spawns[1], Vec2::new(64.0, 20.0));
+}
+
+#[test]
+fn missing_player_spawns_fall_back_inside_the_map() {
+    let map = MapLayout::fallback();
+    assert!(
+        map.player_spawns
+            .iter()
+            .all(|spawn| spawn.x.abs() <= map.half.x && spawn.y.abs() <= map.half.y)
+    );
+    assert_ne!(map.player_spawns[0], map.player_spawns[1]);
+}
+
+#[test]
+fn tileset_paths_resolve_relative_to_the_map() {
+    assert_eq!(
+        resolve_asset_path("ldtk/survival_level_1.ldtk", "TopDown_by_deepnight.png"),
+        "ldtk/TopDown_by_deepnight.png"
+    );
+    assert_eq!(
+        resolve_asset_path("ldtk/maps/a.ldtk", "../tiles/x.png"),
+        "ldtk/tiles/x.png"
+    );
+}
+
+#[test]
+fn the_shipped_map_parses() {
+    let text = include_str!("../../assets/ldtk/survival_level_1.ldtk");
+    let json: LdtkJson = serde_json::from_str(text).expect("shipped LDtk map should parse");
+    let map = MapLayout::from_json(&json);
+    assert!(map.half.x > 0.0 && map.half.y > 0.0);
+    assert!(map.grid_size > 0.0);
+    assert_eq!(
+        map.tileset_path.as_deref(),
+        Some("ldtk/TopDown_by_deepnight.png")
+    );
+    assert!(
+        !map.walls.is_empty(),
+        "Collisions IntGrid should define walls"
+    );
+    assert!(
+        !map.wall_faces.is_empty(),
+        "Collisions auto tiles should be rendered"
+    );
+    assert!(
+        !map.wall_tops.is_empty(),
+        "Wall_tops auto tiles should be rendered"
+    );
+    for tile in map.wall_faces.iter().chain(map.wall_tops.iter()) {
+        assert!(tile.alpha > 0.0 && tile.alpha <= 1.0);
+        assert!(tile.src.x >= 0 && tile.src.y >= 0);
+        assert_eq!(tile.src.x as f32 % map.grid_size, 0.0);
+        assert_eq!(tile.src.y as f32 % map.grid_size, 0.0);
+    }
+}
+
+#[test]
+fn wall_tops_sort_above_the_collision_tiles_they_overlap() {
+    let text = include_str!("../../assets/ldtk/survival_level_1.ldtk");
+    let json: LdtkJson = serde_json::from_str(text).expect("shipped LDtk map should parse");
+    let map = MapLayout::from_json(&json);
+    let last_face_stack = map
+        .wall_faces
+        .iter()
+        .map(|tile| tile.stack)
+        .max()
+        .expect("shipped map should have wall faces");
+    assert!(
+        map.wall_tops
+            .iter()
+            .all(|tile| tile.stack > last_face_stack),
+        "Wall_tops must draw above Collisions tiles on the same cell"
+    );
+}
+
+#[test]
+fn every_wall_top_cell_has_collision_tiles() {
+    let text = include_str!("../../assets/ldtk/survival_level_1.ldtk");
+    let json: LdtkJson = serde_json::from_str(text).expect("shipped LDtk map should parse");
+    let map = MapLayout::from_json(&json);
+    let top_cells: HashSet<IVec2> = map
+        .wall_tops
+        .iter()
+        .map(|tile| screen_cell(tile.center))
+        .collect();
+    assert!(!top_cells.is_empty());
+    for cell in &top_cells {
+        assert!(
+            map.wall_faces
+                .iter()
+                .any(|tile| screen_cell(tile.center) == *cell),
+            "wall top cell {cell:?} has no Collisions tile"
+        );
+    }
+}
+
+#[test]
+fn wall_tops_occlude_a_player_pressed_against_the_north_side() {
+    let grid = 16.0;
+    let wall_bottom = -160.0;
+    let top_z = wall_tile_sort_y(wall_bottom + grid * 1.5, grid, true);
+    let player_radius = 5.0;
+    let player_half_height = crate::player::PLAYER_SIZE.y * 0.5;
+    let behind_z = y_sort(wall_bottom + player_radius);
+    let in_front_z = y_sort(wall_bottom - player_radius - player_half_height);
+    assert!(
+        top_z > behind_z,
+        "wall top must sort above a player pressed against its north side"
+    );
+    assert!(
+        top_z < in_front_z,
+        "wall top must stay behind a player pressed against its south side"
+    );
 }

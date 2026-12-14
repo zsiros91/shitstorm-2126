@@ -16,6 +16,7 @@ fn rejoined_player_app(session: SessionState) -> App {
         .insert_state(GameState::Playing)
         .insert_resource(session)
         .init_resource::<crate::assets::GameAssets>()
+        .init_resource::<crate::arena::MapLayout>()
         .init_resource::<ItemDefs>()
         .add_systems(
             Update,

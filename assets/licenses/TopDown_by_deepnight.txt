@@ -1,0 +1,8 @@
+TopDown_by_deepnight.png
+------------------------
+
+Sample top-down tileset from the LDtk project (https://ldtk.io), created by
+Sebastien "deepnight" Benard.
+
+Licensed under the MIT License.
+See https://github.com/deepnight/ldtk/blob/master/LICENSE

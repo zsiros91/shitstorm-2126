@@ -89,8 +89,8 @@ ground. Everything is host-authoritative (a guest's moves and drops go through t
 
 A player carries two weapons (`Inventory::weapons`, slot indices 30 and 31 after the grid)
 and fires the one in hand. Everyone starts with a G36 (in hand), a Kriss Vector, 5 medkits,
-10 boxes of 5.56x45mm and 10 boxes of .45 ACP. An AA-12 lies in the middle of each ruined
-building (`arena::weapon_spots`). `Q` on a weapon puts it in a free weapon slot, or swaps it
+10 boxes of 5.56x45mm and 10 boxes of .45 ACP. An AA-12 lies at each `Item` entity
+whose `type` is `Rifle` in the LDtk map. `Q` on a weapon puts it in a free weapon slot, or swaps it
 for the weapon in hand, which is left where the new one was. The two weapon slots can be
 swapped by dragging; weapons cannot go into the grid. A weapon can be dropped like an item,
 except the last one. A weapon keeps the rounds in its magazine when switched, dropped or
@@ -204,13 +204,22 @@ enemy AI, turret line of sight and bullets query it instead of scanning every co
 Projectiles are replicated once at launch (`ProjectileLaunch`); clients fly them
 locally, so they cost no per-tick network traffic.
 
-## Ground rendering
+## Arena map
 
-The ground tiles and decals are not separate sprites: `src/arena/bake.rs` composites them
-once into a single 2048x1536 texture (2 texels per world unit, the art's native detail)
-as soon as the source images are loaded, and every match reuses it. The layout is
-`ground_stamps` in `src/arena.rs`; edit it there. Runtime decals (blood, scorch marks)
-remain sprites at `Z_DECAL`.
+`assets/ldtk/survival_level_1.ldtk` is the source of truth for the arena. `bevy_ecs_ldtk`
+renders the `Default_floor` and `Custom_floor` tilemaps; `src/arena/map.rs` reads the same
+file at startup for gameplay data:
+
+- every nonzero `Collisions` IntGrid cell becomes a static wall collider and a navmesh obstacle;
+  the `Collisions` auto-layer tiles (wall faces and shadows, with their LDtk alpha) are also
+  drawn as y-sorted sprites,
+- `Wall_tops` tiles are drawn as y-sorted sprites so actors can pass in front of and behind walls,
+- `Player` entities are the two spawn points (the left-most is the host),
+- `Item` entities with `type = Rifle` are the AA-12 spots.
+
+To change the map, open the `.ldtk` file in LDtk, edit the level, save, and restart the game.
+The tileset path is stored relative to the project, so the atlas stays in `assets/ldtk/`.
+Runtime decals (blood, scorch marks) remain sprites at `Z_DECAL`.
 
 ## Enemy navigation
 
