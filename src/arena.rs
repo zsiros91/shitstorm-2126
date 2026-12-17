@@ -13,7 +13,7 @@ use crate::collision::{Collider, StaticCollider};
 use crate::states::GameState;
 
 mod map;
-pub(crate) use map::MapLayout;
+pub(crate) use map::{MapLayout, WallCell};
 
 const Y_SORT_ANCHOR: f32 = 384.0;
 

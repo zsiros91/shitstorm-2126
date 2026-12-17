@@ -77,6 +77,15 @@ fn penetrating_bullet_hits_configured_additional_targets_with_damage_falloff() {
 }
 
 #[test]
+fn penetration_damage_falloff_scales_knockback_impulse() {
+    let full = scaled_knockback_impulse(Vec2::new(3.0, 4.0), 300.0, 1.0);
+    assert!((full.length() - 300.0).abs() < 0.001);
+    let reduced = scaled_knockback_impulse(Vec2::new(3.0, 4.0), 300.0, 0.49);
+    assert!((reduced.length() - 147.0).abs() < 0.001);
+    assert!(reduced.x > 0.0 && reduced.y > 0.0);
+}
+
+#[test]
 fn spatial_grid_finds_colliders_across_cell_boundaries_only_near_the_segment() {
     let mut grid = SpatialGrid::default();
     grid.insert(None, Vec2::new(67.0, 0.0), Collider::circle(5.0));

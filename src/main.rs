@@ -21,6 +21,7 @@ mod items;
 mod lobby;
 mod logfile;
 mod menu;
+mod minimap;
 mod modes;
 mod net;
 mod perf;
@@ -150,6 +151,7 @@ fn main() {
             menu::MenuPlugin,
             lobby::LobbyPlugin,
             client_view::ClientViewPlugin,
+            minimap::MinimapPlugin,
             ui::UiPlugin,
             debug::DebugPlugin,
             net::NetPlugin,

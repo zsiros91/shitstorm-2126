@@ -42,7 +42,7 @@ fn equipping_sets_each_weapons_stats_and_keeps_its_magazine() {
     });
     assert_eq!((rifle.mag, rifle.mag_size), (11, G36_MAG_SIZE));
     assert_eq!(rifle.penetration, 2);
-    assert_eq!(rifle.knockback, 180.0);
+    assert_eq!(rifle.knockback, 300.0);
     assert_eq!(rifle.item().mag, 11);
 
     let shotgun = Weapon::equipped(WeaponItem::full(WeaponKind::RifleAutoAa12));
@@ -51,6 +51,7 @@ fn equipping_sets_each_weapons_stats_and_keeps_its_magazine() {
         (AA12_MAG_SIZE, AA12_MAG_SIZE)
     );
     assert_eq!(shotgun.pellet_count, 10);
+    assert_eq!(shotgun.knockback, 34.0);
     assert_eq!(shotgun.range, 360.0);
     assert_eq!(shotgun.penetration, 0);
 
@@ -64,6 +65,7 @@ fn equipping_sets_each_weapons_stats_and_keeps_its_magazine() {
     );
     assert_eq!(smg.fire_interval, 0.055);
     assert_eq!(smg.spread, 0.18);
+    assert_eq!(smg.knockback, 130.0);
 }
 
 #[test]

@@ -8,7 +8,7 @@ use crate::combat::{
     BULLET_SPRITE_SIZE, Health, HitFlash, ProjectileKind, ProjectileLaunch, ProjectileVisual,
     Velocity, tick_hit_flash,
 };
-use crate::enemy::{EnemyKind, EnemyVisual, enemy_atlas_index_for_visual};
+use crate::enemy::{EnemyKind, EnemyVisual, enemy_atlas_index_for_visual, enemy_sprite_size};
 use crate::fx::{BlastAnimation, FxInbox, ScreenShake, apply_fx_event};
 use crate::healthbar::{spawn_health_bar, spawn_partner_health_bar};
 use crate::net::{ClientPrediction, Interpolated, PredictedLocal};
@@ -284,6 +284,7 @@ fn sync_enemy_views(
         if let Some(atlas) = &mut sprite.texture_atlas {
             atlas.index = enemy_atlas_index_for_visual(visual, walk.frame, view.elapsed);
         }
+        sprite.custom_size = Some(enemy_sprite_size(visual.flinch));
         sprite.flip_x = walk.dir == 1;
         transform.translation.z = crate::arena::y_sort(transform.translation.y - 16.0);
     }

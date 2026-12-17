@@ -1,10 +1,29 @@
 use super::{
     Enemy, EnemyAnimationState, EnemyKind, EnemyPath, EnemySight, NavMesh,
-    effective_attack_distance, floating_monster_atlas_index, monster_atlas_index, path_direction,
+    effective_attack_distance, enemy_sprite_size, floating_monster_atlas_index,
+    monster_atlas_index, path_direction,
 };
 use crate::collision::Collider;
 use crate::combat::Hurtbox;
 use bevy::prelude::{Vec2, default};
+
+fn test_enemy(kind: EnemyKind) -> Enemy {
+    Enemy {
+        kind,
+        speed: 0.0,
+        damage: 0.0,
+        muzzle_offset: 0.0,
+        attack_range: 0.0,
+        attack_interval: 0.0,
+        attack_cooldown: 0.0,
+        ranged: false,
+        bullet_speed: 0.0,
+        knockback_velocity: Vec2::ZERO,
+        stagger_timer: 0.0,
+        stagger_cooldown: 0.0,
+        hit_flinch: 0.0,
+    }
+}
 
 #[test]
 fn sight_is_only_rechecked_when_the_cached_answer_is_stale() {
@@ -31,24 +50,61 @@ fn sight_is_only_rechecked_when_the_cached_answer_is_stale() {
 
 #[test]
 fn enemy_knockback_accumulates_and_is_capped() {
-    let mut enemy = Enemy {
-        kind: EnemyKind::MonsterSoldier,
-        speed: 0.0,
-        damage: 0.0,
-        muzzle_offset: 0.0,
-        attack_range: 0.0,
-        attack_interval: 0.0,
-        attack_cooldown: 0.0,
-        ranged: false,
-        bullet_speed: 0.0,
-        knockback_velocity: Vec2::ZERO,
-    };
+    let mut soldier = test_enemy(EnemyKind::MonsterSoldier);
+    let applied = soldier.apply_knockback(Vec2::new(300.0, 0.0));
+    assert!((applied - 300.0).abs() < f32::EPSILON);
+    assert!(soldier.stagger_timer > 0.0);
+    assert!(soldier.stagger_cooldown > soldier.stagger_timer);
+
+    soldier.apply_knockback(Vec2::new(300.0, 0.0));
+    assert_eq!(soldier.knockback_velocity.length(), 500.0);
+    assert!(soldier.knockback_velocity.x > 0.0);
+
+    let mut floater = test_enemy(EnemyKind::FloatingMonster);
+    let applied = floater.apply_knockback(Vec2::new(300.0, 0.0));
+    assert!((applied - 300.0 / 0.9).abs() < 0.001);
+}
+
+#[test]
+fn knockback_friction_stops_velocity_and_does_not_refresh_stagger() {
+    let mut enemy = test_enemy(EnemyKind::MonsterSoldier);
+    enemy.apply_knockback(Vec2::new(300.0, 0.0));
+    enemy.tick_knockback(0.05);
+
+    assert!((enemy.knockback_velocity.x - (300.0 - 1300.0 * 0.05)).abs() < 0.001);
+    let remaining_stagger = enemy.stagger_timer;
+    assert!(remaining_stagger > 0.0);
 
     enemy.apply_knockback(Vec2::new(300.0, 0.0));
-    enemy.apply_knockback(Vec2::new(300.0, 0.0));
+    assert_eq!(
+        enemy.stagger_timer, remaining_stagger,
+        "a second hit during the immunity window must not extend the stagger"
+    );
 
-    assert_eq!(enemy.knockback_velocity.length(), 420.0);
-    assert!(enemy.knockback_velocity.x > 0.0);
+    enemy.tick_knockback(2.0);
+    assert_eq!(enemy.knockback_velocity, Vec2::ZERO);
+    assert_eq!(enemy.stagger_timer, 0.0);
+    assert_eq!(enemy.stagger_cooldown, 0.0);
+
+    enemy.apply_knockback(Vec2::new(100.0, 0.0));
+    assert!(enemy.stagger_timer > 0.0);
+}
+
+#[test]
+fn enemy_flinch_squashes_sprite_and_recovers() {
+    assert_eq!(enemy_sprite_size(0.0), Vec2::splat(32.0));
+    let hit_size = enemy_sprite_size(1.0);
+    assert!(hit_size.x > 32.0);
+    assert!(hit_size.y < 32.0);
+
+    let mut enemy = test_enemy(EnemyKind::MonsterSoldier);
+    enemy.apply_knockback(Vec2::new(300.0, 0.0));
+    assert_eq!(enemy.hit_flinch, 1.0);
+    enemy.tick_knockback(0.06);
+    assert!(enemy.hit_flinch > 0.0);
+    assert!(enemy.hit_flinch < 1.0);
+    enemy.tick_knockback(1.0);
+    assert_eq!(enemy.hit_flinch, 0.0);
 }
 
 #[test]

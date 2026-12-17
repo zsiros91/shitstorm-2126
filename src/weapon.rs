@@ -122,7 +122,7 @@ pub struct Weapon {
     pub bullet_speed: f32,
     /// Number of additional enemies a round can pass through.
     pub penetration: u8,
-    /// Impulse velocity applied to an enemy on impact.
+    /// Impulse applied to an enemy on impact, before target resistance.
     pub knockback: f32,
     /// Distance from the player origin to the barrel tip, in world units.
     pub muzzle_offset: f32,
@@ -167,7 +167,7 @@ impl Weapon {
                 bullet_radius: 4.0,
                 bullet_speed: 940.0,
                 penetration: 2,
-                knockback: 180.0,
+                knockback: 300.0,
                 muzzle_offset: 23.0,
                 fire_interval: 0.11,
                 reload_time: 1.5,
@@ -179,7 +179,7 @@ impl Weapon {
                 damage: 4.5,
                 bullet_radius: 2.0,
                 bullet_speed: 760.0,
-                knockback: 28.0,
+                knockback: 34.0,
                 fire_interval: 0.3,
                 reload_time: 1.8,
                 spread: 0.14,
@@ -192,7 +192,7 @@ impl Weapon {
                 bullet_radius: 3.0,
                 bullet_speed: 900.0,
                 penetration: 1,
-                knockback: 100.0,
+                knockback: 130.0,
                 fire_interval: 0.055,
                 reload_time: 1.4,
                 spread: 0.18,

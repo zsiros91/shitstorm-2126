@@ -164,11 +164,22 @@ fn first_level(json: &LdtkJson) -> Option<&bevy_ecs_ldtk::ldtk::Level> {
 }
 
 fn walls_from_layers(layers: &[LayerInstance], grid: f32, half: Vec2) -> Vec<WallCell> {
+    let collisions = walls_from_layer(layers, "Collisions", grid, half);
+    if !collisions.is_empty() {
+        return collisions;
+    }
+    // walls_from_layer(layers, "IntGrid", grid, half)
+    collisions
+}
+
+fn walls_from_layer(
+    layers: &[LayerInstance],
+    identifier: &str,
+    grid: f32,
+    half: Vec2,
+) -> Vec<WallCell> {
     let mut walls = Vec::new();
-    for layer in layers
-        .iter()
-        .filter(|layer| layer.identifier == "Collisions")
-    {
+    for layer in layers.iter().filter(|layer| layer.identifier == identifier) {
         let cols = layer.c_wid.max(0) as usize;
         if cols == 0 {
             continue;

@@ -5,8 +5,10 @@ use crate::arena::Arena;
 use crate::blood::BloodSpawnEvent;
 use crate::collision::{Collider, StaticColliders, segment_aabb_toi, segment_circle_toi};
 use crate::debug::DebugFlags;
-use crate::enemy::Enemy;
-use crate::fx::{FxEvent, FxOutbox, ScreenShake, spawn_burst, spawn_hit_marker, spawn_impact};
+use crate::enemy::{Enemy, EnemyKind};
+use crate::fx::{
+    FxEvent, FxOutbox, ScreenShake, spawn_burst, spawn_dust, spawn_hit_marker, spawn_impact,
+};
 use crate::player::{Player, PlayerOwner};
 use crate::session::{
     MatchFinished, MatchResult, PlayerSlot, SessionRole, SessionState, authority_active,
@@ -16,7 +18,12 @@ use crate::states::{GameSet, GameState, Paused};
 use crate::turret::{Turret, spawn_turret_scrap};
 
 const BLAST_EXPLOSION_RADIUS: f32 = 32.0;
+const KNOCKBACK_DUST_SPEED: f32 = 240.0;
 pub const BULLET_SPRITE_SIZE: Vec2 = Vec2::new(20.0, 3.5);
+
+fn scaled_knockback_impulse(velocity: Vec2, knockback: f32, damage_scale: f32) -> Vec2 {
+    velocity.normalize_or_zero() * knockback * damage_scale
+}
 
 #[derive(Component, Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct Health {
@@ -451,11 +458,25 @@ pub fn bullet_collision(
                         break;
                     }
                     ProjectileTarget::Damageable(target) => {
+                        let damage_scale = penetration
+                            .as_ref()
+                            .map_or(1.0, |state| state.damage_scale());
                         let is_enemy = if bullet.friendly {
-                            if let Ok((_, _, _, mut enemy)) = enemies.get_mut(target) {
-                                enemy.apply_knockback(
-                                    velocity.0.normalize_or_zero() * bullet.knockback,
-                                );
+                            if let Ok((_, enemy_transform, _, mut enemy)) = enemies.get_mut(target)
+                            {
+                                let applied = enemy.apply_knockback(scaled_knockback_impulse(
+                                    velocity.0,
+                                    bullet.knockback,
+                                    damage_scale,
+                                ));
+                                if enemy.kind == EnemyKind::MonsterSoldier
+                                    && applied >= KNOCKBACK_DUST_SPEED
+                                {
+                                    let dust_position =
+                                        enemy_transform.translation.xy() - Vec2::Y * 10.0;
+                                    spawn_dust(&mut commands, &assets, dust_position);
+                                    fx.add(FxEvent::dust(dust_position));
+                                }
                                 true
                             } else {
                                 false
@@ -463,9 +484,6 @@ pub fn bullet_collision(
                         } else {
                             false
                         };
-                        let damage_scale = penetration
-                            .as_ref()
-                            .map_or(1.0, |state| state.damage_scale());
                         damage.write(Damage {
                             target,
                             amount: bullet.damage * damage_scale,

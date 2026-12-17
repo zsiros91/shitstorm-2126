@@ -5,7 +5,7 @@ use crate::combat::{
     BlastProjectile, Bullet, Damage, Dead, Health, HitFlash, Hurtbox, Lifetime, ProjectileKind,
     ProjectileVisual, Velocity,
 };
-use crate::fx::{BlastAnimation, FxEvent, FxOutbox, ScreenShake, spawn_burst};
+use crate::fx::{BlastAnimation, FxEvent, FxOutbox, ScreenShake, spawn_burst, spawn_dust};
 use crate::healthbar::spawn_health_bar;
 use crate::player::{Player, WalkAnim};
 use crate::session::authority_active;
@@ -25,12 +25,50 @@ pub enum EnemyKind {
     MonsterSoldier,
 }
 
+impl EnemyKind {
+    fn knockback_resistance(self) -> f32 {
+        match self {
+            Self::FloatingMonster => 0.9,
+            Self::MonsterSoldier => 1.0,
+        }
+    }
+
+    fn max_knockback_speed(self) -> f32 {
+        match self {
+            Self::FloatingMonster => 460.0,
+            Self::MonsterSoldier => 500.0,
+        }
+    }
+
+    fn knockback_friction(self) -> f32 {
+        match self {
+            Self::FloatingMonster => 1700.0,
+            Self::MonsterSoldier => 1300.0,
+        }
+    }
+
+    fn stagger_seconds(self) -> f32 {
+        match self {
+            Self::FloatingMonster => 0.09,
+            Self::MonsterSoldier => 0.12,
+        }
+    }
+
+    fn stagger_immunity(self) -> f32 {
+        match self {
+            Self::FloatingMonster => 0.15,
+            Self::MonsterSoldier => 0.13,
+        }
+    }
+}
+
 #[derive(Component, Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct EnemyVisual {
     pub kind: EnemyKind,
     pub moving: bool,
     pub dir: usize,
     pub attacking: bool,
+    pub flinch: f32,
 }
 
 impl EnemyVisual {
@@ -40,6 +78,7 @@ impl EnemyVisual {
             moving: false,
             dir: 0,
             attacking: false,
+            flinch: 0.0,
         }
     }
 }
@@ -73,8 +112,18 @@ const MONSTER_ATTACK_START: usize = MONSTER_WALK_FRAME_COUNT;
 const MONSTER_IDLE_FRAME_STEP: f32 = 0.45;
 const MONSTER_WALK_FRAME_STEP: f32 = 0.12;
 const MONSTER_ATTACK_FRAME_STEP: f32 = 0.06;
-const ENEMY_KNOCKBACK_DECAY: f32 = 7.0;
-const ENEMY_MAX_KNOCKBACK_SPEED: f32 = 420.0;
+const ENEMY_FLINCH_DURATION: f32 = 0.12;
+const ENEMY_FLINCH_FULL_SPEED: f32 = 280.0;
+const ENEMY_WALL_DUST_SPEED: f32 = 160.0;
+const ENEMY_BODY_SIZE: f32 = 32.0;
+
+pub(crate) fn enemy_sprite_size(flinch: f32) -> Vec2 {
+    let flinch = flinch.clamp(0.0, 1.0);
+    Vec2::new(
+        ENEMY_BODY_SIZE * (1.0 + 0.12 * flinch),
+        ENEMY_BODY_SIZE * (1.0 - 0.09 * flinch),
+    )
+}
 
 fn monster_atlas_index(state: EnemyAnimationState, elapsed: f32) -> usize {
     let (row, frame) = match state {
@@ -138,12 +187,43 @@ pub struct Enemy {
     pub ranged: bool,
     pub bullet_speed: f32,
     pub knockback_velocity: Vec2,
+    pub stagger_timer: f32,
+    pub stagger_cooldown: f32,
+    pub hit_flinch: f32,
 }
 
 impl Enemy {
-    pub fn apply_knockback(&mut self, impulse: Vec2) {
+    pub fn apply_knockback(&mut self, impulse: Vec2) -> f32 {
+        let effective = impulse / self.kind.knockback_resistance();
+        let speed = effective.length();
+        if speed > 0.0 && self.stagger_cooldown <= 0.0 {
+            let stagger = self.kind.stagger_seconds();
+            self.stagger_timer = stagger;
+            self.stagger_cooldown = stagger + self.kind.stagger_immunity();
+        }
         self.knockback_velocity =
-            (self.knockback_velocity + impulse).clamp_length_max(ENEMY_MAX_KNOCKBACK_SPEED);
+            (self.knockback_velocity + effective).clamp_length_max(self.kind.max_knockback_speed());
+        if speed > 0.0 {
+            self.hit_flinch = self
+                .hit_flinch
+                .max((speed / ENEMY_FLINCH_FULL_SPEED).clamp(0.35, 1.0));
+        }
+        speed
+    }
+
+    pub fn tick_knockback(&mut self, dt: f32) {
+        let speed = self.knockback_velocity.length();
+        let friction = self.kind.knockback_friction() * dt;
+        if speed > 0.0 {
+            if speed <= friction {
+                self.knockback_velocity = Vec2::ZERO;
+            } else {
+                self.knockback_velocity *= (speed - friction) / speed;
+            }
+        }
+        self.stagger_timer = (self.stagger_timer - dt).max(0.0);
+        self.stagger_cooldown = (self.stagger_cooldown - dt).max(0.0);
+        self.hit_flinch = (self.hit_flinch - dt / ENEMY_FLINCH_DURATION).max(0.0);
     }
 }
 
@@ -267,6 +347,9 @@ pub fn spawn_enemy(
                 ranged,
                 bullet_speed,
                 knockback_velocity: Vec2::ZERO,
+                stagger_timer: 0.0,
+                stagger_cooldown: 0.0,
+                hit_flinch: 0.0,
             },
             Health::new(base_hp),
             Collider::circle(radius),
@@ -484,6 +567,7 @@ fn enemy_ai(
     {
         let position = transform.translation.xy();
         let radius = collider.radius();
+        let staggered = enemy.stagger_timer > 0.0;
         let Some((player_entity, player_transform, player_collider, player_hurtbox)) = players
             .iter()
             .min_by(|(_, left, _, _), (_, right, _, _)| {
@@ -507,7 +591,7 @@ fn enemy_ai(
             effective_attack_distance(enemy.attack_range, radius, &player_hurtbox, direction);
         let can_see = sight.refresh(dt, || !colliders.line_blocked(position, player_position));
 
-        let path_direction = if center_distance > attack_distance * 0.9 {
+        let path_direction = if !staggered && center_distance > attack_distance * 0.9 {
             refresh_enemy_path(&mut path, navmesh, position, player_position, dt);
             path_direction(&mut path, position)
         } else {
@@ -538,8 +622,9 @@ fn enemy_ai(
         });
 
         // Keep the old steering fallback while the navmesh is building or if a path is unavailable.
-        let mut steered = desired;
-        if path_direction.is_none()
+        let mut steered = if staggered { Vec2::ZERO } else { desired };
+        if !staggered
+            && path_direction.is_none()
             && desired.length_squared() > 1.0
             && colliders.line_blocked(position, position + desired * 0.2)
         {
@@ -555,8 +640,13 @@ fn enemy_ai(
             }
         }
 
-        let movement = steered + enemy.knockback_velocity;
+        let movement = if staggered {
+            enemy.knockback_velocity
+        } else {
+            steered + enemy.knockback_velocity
+        };
         let displacement = movement * dt;
+        let intended_position = position + displacement;
         colliders.collect_near(
             position,
             radius + displacement.length() + COLLISION_QUERY_MARGIN,
@@ -564,7 +654,20 @@ fn enemy_ai(
         );
         let mut next_position =
             move_circle_with_collisions(position, displacement, radius, &nearby);
-        enemy.knockback_velocity *= (-ENEMY_KNOCKBACK_DECAY * dt).exp();
+        let blocked = intended_position - next_position;
+        if blocked.length_squared() > 0.0001 {
+            let wall_normal = blocked.normalize();
+            let into_wall = enemy.knockback_velocity.dot(wall_normal);
+            if into_wall > 0.0 {
+                enemy.knockback_velocity -= wall_normal * into_wall;
+                if enemy.kind == EnemyKind::MonsterSoldier && into_wall >= ENEMY_WALL_DUST_SPEED {
+                    let dust_position = position - Vec2::Y * 10.0;
+                    spawn_dust(&mut commands, &assets, dust_position);
+                    fx.add(FxEvent::dust(dust_position));
+                }
+            }
+        }
+        enemy.tick_knockback(dt);
 
         let resolve_from = next_position;
         neighbours.for_circle_candidates(resolve_from, radius, |other| {
@@ -608,9 +711,16 @@ fn enemy_ai(
         };
         walk.dir = dir_from_angle(face_angle);
 
-        let moving = movement.length_squared() > 100.0;
+        let moving = !staggered && steered.length_squared() > 100.0;
         if enemy.kind == EnemyKind::MonsterSoldier {
-            if animation.state == EnemyAnimationState::Attacking {
+            if staggered {
+                if animation.state != EnemyAnimationState::Idle {
+                    animation.state = EnemyAnimationState::Idle;
+                    animation.elapsed = 0.0;
+                } else {
+                    animation.elapsed += dt;
+                }
+            } else if animation.state == EnemyAnimationState::Attacking {
                 animation.elapsed += dt;
                 if animation.elapsed
                     >= MONSTER_ATTACK_FRAME_STEP * MONSTER_ATTACK_FRAME_COUNT as f32
@@ -663,7 +773,7 @@ fn enemy_ai(
 
         // attack
         enemy.attack_cooldown -= dt;
-        if enemy.attack_cooldown > 0.0 {
+        if enemy.attack_cooldown > 0.0 || staggered {
             continue;
         }
 
@@ -772,6 +882,7 @@ fn sync_enemy_visuals(mut enemies: Query<(&Enemy, &WalkAnim, &EnemyAnimation, &m
             EnemyKind::MonsterSoldier => animation.state == EnemyAnimationState::Walking,
         };
         visual.attacking = animation.state == EnemyAnimationState::Attacking;
+        visual.flinch = enemy.hit_flinch;
     }
 }
 
@@ -786,13 +897,14 @@ fn animate_enemies(
     )>,
 ) {
     for (enemy, walk, animation, mut sprite, mut transform) in &mut enemies {
+        let sprite_size = enemy_sprite_size(enemy.hit_flinch);
         match enemy.kind {
             EnemyKind::FloatingMonster => {
                 sprite.image = assets.floating_monster_body_sheet.clone();
                 if let Some(atlas) = &mut sprite.texture_atlas {
                     atlas.index = floating_monster_atlas_index(walk.moving, walk.frame);
                 }
-                sprite.custom_size = Some(Vec2::splat(32.0));
+                sprite.custom_size = Some(sprite_size);
                 sprite.flip_x = walk.dir == 1;
             }
             EnemyKind::MonsterSoldier => {
@@ -801,7 +913,7 @@ fn animate_enemies(
                 if let Some(atlas) = &mut sprite.texture_atlas {
                     atlas.index = frame;
                 }
-                sprite.custom_size = Some(Vec2::splat(32.0));
+                sprite.custom_size = Some(sprite_size);
                 sprite.flip_x = walk.dir == 1;
             }
         }

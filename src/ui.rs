@@ -192,14 +192,17 @@ fn sync_input_capture(
 }
 
 /// Fixed HUD cluster sizes; `hud_blocks` and the inventory panel margins derive from these.
-const HUD_MARGIN: f32 = 14.0;
+pub(crate) const HUD_MARGIN: f32 = 14.0;
 const HUD_HIT_MARGIN: f32 = 6.0;
+pub(crate) const HUD_MINIMAP_SIZE: f32 = 160.0;
 pub(crate) const HUD_BOTTOM_STRIP_HEIGHT: f32 = HUD_MARGIN + 48.0;
 pub(crate) const HUD_RIGHT_TOP_HEIGHT: f32 = 34.0;
 const HUD_LEFT_WIDTH: f32 = 330.0;
 const HUD_LEFT_HEIGHT: f32 = 96.0;
 const HUD_FPS_WIDTH: f32 = 90.0;
 const HUD_FPS_HEIGHT: f32 = 24.0;
+const HUD_FPS_GAP: f32 = 10.0;
+const HUD_FPS_TOP: f32 = 12.0;
 const HUD_VITALS_WIDTH: f32 = VITAL_BAR_WIDTH;
 const HUD_VITALS_HEIGHT: f32 = VITAL_BAR_HEIGHT * 2.0 + VITAL_ROW_GAP;
 const AMMO_COLUMN_WIDTH: f32 = 128.0;
@@ -209,13 +212,17 @@ const HUD_WEAPONS_WIDTH: f32 = HOTBAR_SLOT_WIDTH * 2.0 + 6.0 + 12.0 + AMMO_COLUM
 /// (wave/kills block, FPS, vitals strips, weapon slots and ammo count).
 pub fn hud_blocks(point: Vec2, size: Vec2) -> bool {
     let status = point.x < HUD_LEFT_WIDTH && point.y < HUD_LEFT_HEIGHT;
-    let fps =
-        point.x > size.x - HUD_MARGIN - HUD_FPS_WIDTH && point.y < HUD_MARGIN + HUD_FPS_HEIGHT;
+    let minimap = point.x > size.x - HUD_MARGIN - HUD_MINIMAP_SIZE - HUD_HIT_MARGIN
+        && point.y < HUD_MARGIN + HUD_MINIMAP_SIZE + HUD_HIT_MARGIN;
+    let fps_right = size.x - HUD_MARGIN - HUD_MINIMAP_SIZE - HUD_FPS_GAP;
+    let fps = point.x > fps_right - HUD_FPS_WIDTH
+        && point.x < fps_right
+        && point.y < HUD_FPS_TOP + HUD_FPS_HEIGHT;
     let vitals = point.x < HUD_MARGIN + HUD_VITALS_WIDTH + HUD_HIT_MARGIN
         && point.y > size.y - HUD_MARGIN - HUD_VITALS_HEIGHT - HUD_HIT_MARGIN;
     let weapons = point.x > size.x - HUD_MARGIN - HUD_WEAPONS_WIDTH - HUD_HIT_MARGIN
         && point.y > size.y - HUD_BOTTOM_STRIP_HEIGHT - HUD_HIT_MARGIN;
-    status || fps || vitals || weapons
+    status || minimap || fps || vitals || weapons
 }
 
 /// True when the mouse is over one of the fixed HUD panels. The weapon
@@ -300,8 +307,8 @@ fn spawn_hud(mut commands: Commands, assets: Res<GameAssets>) {
             root.spawn((
                 Node {
                     position_type: PositionType::Absolute,
-                    right: Val::Px(16.0),
-                    top: Val::Px(12.0),
+                    right: Val::Px(HUD_MARGIN + HUD_MINIMAP_SIZE + HUD_FPS_GAP),
+                    top: Val::Px(HUD_FPS_TOP),
                     ..default()
                 },
                 Text::new("FPS --"),

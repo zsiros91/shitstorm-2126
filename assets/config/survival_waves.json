@@ -3,9 +3,9 @@
   "initial_delay_seconds": 5.0,
   "waves": [
     {
-      "number": 1, "size": 156, "max_alive": 130, "rest_after_seconds": 60.0,
+      "number": 1, "size": 330, "max_alive": 330, "rest_after_seconds": 60.0,
       "subwaves": [
-        { "delay_seconds": 0.0, "spawn_interval_seconds": 0.45, "monsters": [{ "type": "monster_soldier", "count": 132 }, { "type": "floating_monster", "count": 9 }] },
+        { "delay_seconds": 0.0, "spawn_interval_seconds": 0.45, "monsters": [{ "type": "monster_soldier", "count": 306 }, { "type": "floating_monster", "count": 9 }] },
         { "delay_seconds": 12.0, "spawn_interval_seconds": 0.33, "monsters": [{ "type": "monster_soldier", "count": 9 }, { "type": "floating_monster", "count": 6 }] }
       ]
     },
