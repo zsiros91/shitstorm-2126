@@ -696,6 +696,7 @@ fn enemy_ai(
             damage.write(Damage {
                 target: player_entity,
                 amount: enemy.damage,
+                direction,
             });
             shake.add(0.06);
             let color = Color::srgb(0.85, 0.2, 0.16);

@@ -26,7 +26,6 @@ pub struct GameAssets {
     pub dust_puff: Handle<Image>,
     pub spark: Handle<Image>,
     pub shadow_small: Handle<Image>,
-    pub blood_splat: Handle<Image>,
     pub crosshair: Handle<Image>,
     pub hit_marker: Handle<Image>,
 
@@ -103,7 +102,6 @@ impl FromWorld for GameAssets {
             dust_puff: load("sprites/dust_puff.png"),
             spark: load("sprites/spark.png"),
             shadow_small: load("sprites/shadow_small.png"),
-            blood_splat: load("sprites/blood_splat.png"),
             crosshair: load("sprites/crosshair.png"),
             hit_marker: load("sprites/hit_marker.png"),
 

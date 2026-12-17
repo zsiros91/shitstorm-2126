@@ -1,8 +1,9 @@
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::arena::{Z_BRIGHT, Z_DECAL};
+use crate::arena::Z_BRIGHT;
 use crate::assets::GameAssets;
+use crate::blood::BloodSpawnEvent;
 use crate::combat::{BlastDetonated, EnemyKilled};
 use crate::states::{GameSet, GameState, gameplay_active};
 
@@ -51,6 +52,10 @@ pub enum FxEvent {
     Blood {
         position: Vec2,
     },
+    BloodSpray {
+        position: Vec2,
+        direction: Vec2,
+    },
     Dust {
         position: Vec2,
     },
@@ -93,6 +98,13 @@ impl FxEvent {
 
     pub fn blood(position: Vec2) -> Self {
         Self::Blood { position }
+    }
+
+    pub fn blood_spray(position: Vec2, direction: Vec2) -> Self {
+        Self::BloodSpray {
+            position,
+            direction,
+        }
     }
 
     pub fn impact(position: Vec2) -> Self {
@@ -148,6 +160,7 @@ pub fn apply_fx_event(
     commands: &mut Commands,
     assets: &GameAssets,
     shake: &mut ScreenShake,
+    blood: &mut MessageWriter<BloodSpawnEvent>,
     event: FxEvent,
 ) {
     match event {
@@ -205,7 +218,15 @@ pub fn apply_fx_event(
             speed,
             size,
         ),
-        FxEvent::Blood { position } => spawn_blood(commands, assets, position),
+        FxEvent::Blood { position } => {
+            blood.write(BloodSpawnEvent::gib(position));
+        }
+        FxEvent::BloodSpray {
+            position,
+            direction,
+        } => {
+            blood.write(BloodSpawnEvent::hit(position, direction));
+        }
         FxEvent::Dust { position } => spawn_dust(commands, assets, position),
         FxEvent::Blast { position } => spawn_blast_explosion(commands, assets, position),
         FxEvent::Shake { amount } => shake.add(amount),
@@ -409,36 +430,6 @@ pub fn spawn_blast_explosion(commands: &mut Commands, assets: &GameAssets, posit
         },
         Transform::from_xyz(position.x, position.y, Z_BRIGHT),
         animation,
-        DespawnOnExit(GameState::Playing),
-    ));
-}
-
-/// Red droplets + a lingering ground pool.
-pub fn spawn_blood(commands: &mut Commands, assets: &GameAssets, position: Vec2) {
-    spawn_burst(
-        commands,
-        assets,
-        position,
-        Color::srgb(0.72, 0.14, 0.12),
-        10,
-        150.0,
-        5.0,
-    );
-
-    commands.spawn((
-        Sprite {
-            image: assets.blood_splat.clone(),
-            custom_size: Some(Vec2::splat(28.0 + fastrand::f32() * 16.0)),
-            color: Color::srgba(1.0, 1.0, 1.0, 0.95),
-            ..default()
-        },
-        Transform::from_xyz(position.x, position.y, Z_DECAL).with_rotation(Quat::from_rotation_z(
-            fastrand::f32() * std::f32::consts::TAU,
-        )),
-        FadeOut {
-            timer: 24.0,
-            duration: 24.0,
-        },
         DespawnOnExit(GameState::Playing),
     ));
 }

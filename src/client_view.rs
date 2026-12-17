@@ -3,6 +3,7 @@ use std::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 
 use crate::assets::GameAssets;
+use crate::blood::BloodSpawnEvent;
 use crate::combat::{
     BULLET_SPRITE_SIZE, Health, HitFlash, ProjectileKind, ProjectileLaunch, ProjectileVisual,
     Velocity, tick_hit_flash,
@@ -306,9 +307,10 @@ fn apply_client_fx(
     mut commands: Commands,
     assets: Res<GameAssets>,
     mut shake: ResMut<ScreenShake>,
+    mut blood: MessageWriter<BloodSpawnEvent>,
 ) {
     for event in inbox.events.drain(..) {
-        apply_fx_event(&mut commands, &assets, &mut shake, event);
+        apply_fx_event(&mut commands, &assets, &mut shake, &mut blood, event);
     }
 }
 

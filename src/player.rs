@@ -31,7 +31,11 @@ const STARTING_ITEMS: [(ItemId, u32); 3] = [
     (ItemId::Ammo45Acp, 10),
 ];
 
-const PLAYER_BODY_RADIUS: f32 = 5.0;
+/// Movement collider radius at the player's feet.
+pub(crate) const PLAYER_FOOT_RADIUS: f32 = 5.0;
+/// The movement collider sits at the feet (bottom of the 32px sprite, where the shadow
+/// is drawn) instead of the sprite centre, so the body can overlap walls and turrets.
+pub(crate) const PLAYER_FOOT_OFFSET: Vec2 = Vec2::new(0.0, -14.0);
 /// Area around a moving player searched for static colliders. A single step covers at
 /// most a few world units, so one grid cell of margin is plenty.
 pub(crate) const COLLISION_QUERY_RADIUS: f32 = 64.0;
@@ -330,7 +334,7 @@ fn spawn_player(
             PlayerOwner(slot),
             Health::new(100.0),
             HitFlash::default(),
-            Collider::circle(PLAYER_BODY_RADIUS),
+            Collider::circle(PLAYER_FOOT_RADIUS),
             Hurtbox(Collider::aabb(PLAYER_HURTBOX_HALF_SIZE)),
             WalkAnim::default(),
             Stamina::default(),
@@ -556,7 +560,7 @@ pub(crate) fn player_move(
 
         for &(intent, dt) in steps.iter() {
             colliders.collect_near(
-                transform.translation.xy(),
+                transform.translation.xy() + PLAYER_FOOT_OFFSET,
                 COLLISION_QUERY_RADIUS,
                 &mut nearby,
             );
@@ -607,6 +611,8 @@ pub(crate) struct PlayerStep {
     pub sprinting: bool,
 }
 
+/// Moves the player by colliding the foot circle at [`PLAYER_FOOT_OFFSET`], then
+/// translating the sprite centre with it. The body above the feet may overlap props.
 pub(crate) fn step_player_motion(
     transform: &mut Transform,
     stamina: &mut Stamina,
@@ -636,12 +642,9 @@ pub(crate) fn step_player_motion(
     let blend = 1.0 - (-response * dt).exp();
     velocity.0 = velocity.0.lerp(desired, blend);
 
-    let mut next = move_circle_with_collisions(
-        transform.translation.xy(),
-        velocity.0 * dt,
-        radius,
-        static_colliders,
-    );
+    let foot = transform.translation.xy() + PLAYER_FOOT_OFFSET;
+    let moved_foot = move_circle_with_collisions(foot, velocity.0 * dt, radius, static_colliders);
+    let mut next = moved_foot - PLAYER_FOOT_OFFSET;
 
     let arena_half = arena_half - Vec2::splat(radius + 4.0);
     next.x = next.x.clamp(-arena_half.x, arena_half.x);

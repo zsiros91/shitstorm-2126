@@ -2,12 +2,11 @@ use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::arena::Arena;
+use crate::blood::BloodSpawnEvent;
 use crate::collision::{Collider, StaticColliders, segment_aabb_toi, segment_circle_toi};
 use crate::debug::DebugFlags;
 use crate::enemy::Enemy;
-use crate::fx::{
-    FxEvent, FxOutbox, ScreenShake, spawn_blood, spawn_burst, spawn_hit_marker, spawn_impact,
-};
+use crate::fx::{FxEvent, FxOutbox, ScreenShake, spawn_burst, spawn_hit_marker, spawn_impact};
 use crate::player::{Player, PlayerOwner};
 use crate::session::{
     MatchFinished, MatchResult, PlayerSlot, SessionRole, SessionState, authority_active,
@@ -174,6 +173,8 @@ impl Hurtbox {
 pub struct Damage {
     pub target: Entity,
     pub amount: f32,
+    /// Travel direction of the hit, used to spray blood away from the impact.
+    pub direction: Vec2,
 }
 
 #[derive(Clone, Copy)]
@@ -468,6 +469,7 @@ pub fn bullet_collision(
                         damage.write(Damage {
                             target,
                             amount: bullet.damage * damage_scale,
+                            direction: velocity.0.normalize_or_zero(),
                         });
                         if bullet.friendly {
                             spawn_impact(&mut commands, &assets, hit_position);
@@ -508,6 +510,7 @@ pub fn bullet_collision(
                         damage.write(Damage {
                             target: target_turret,
                             amount: bullet.damage,
+                            direction: velocity.0.normalize_or_zero(),
                         });
                         commands.entity(bullet_entity).despawn();
                         break;
@@ -575,6 +578,7 @@ fn damage_turrets_in_blast(
             damage.write(Damage {
                 target: entity,
                 amount,
+                direction: (transform.translation.xy() - position).normalize_or_zero(),
             });
         }
     }
@@ -642,6 +646,7 @@ fn apply_damage(
     )>,
     mut killed: MessageWriter<EnemyKilled>,
     mut player_died: MessageWriter<PlayerDied>,
+    mut blood: MessageWriter<BloodSpawnEvent>,
     mut shake: ResMut<ScreenShake>,
     mut fx: ResMut<FxOutbox>,
     debug: Option<Res<DebugFlags>>,
@@ -667,15 +672,19 @@ fn apply_damage(
 
         health.current = (health.current - message.amount).max(0.0);
         flash.timer = 0.1;
+        let position = transform.translation.xy();
 
         if health.current > 0.0 {
+            if enemy.is_some() || player.is_some() {
+                blood.write(BloodSpawnEvent::hit(position, message.direction));
+                fx.add(FxEvent::blood_spray(position, message.direction));
+            }
             continue;
         }
 
-        let position = transform.translation.xy();
         if enemy.is_some() {
             killed.write(EnemyKilled { position });
-            spawn_blood(&mut commands, &assets, position);
+            blood.write(BloodSpawnEvent::gib(position));
             shake.add(0.1);
             fx.add(FxEvent::blood(position));
             fx.add(FxEvent::shake(0.1));
@@ -685,7 +694,7 @@ fn apply_damage(
                 entity: message.target,
                 slot: owner.map(|owner| owner.0).unwrap_or(PlayerSlot::Host),
             });
-            spawn_blood(&mut commands, &assets, position);
+            blood.write(BloodSpawnEvent::gib(position));
             shake.add(0.7);
             fx.add(FxEvent::blood(position));
             fx.add(FxEvent::shake(0.7));

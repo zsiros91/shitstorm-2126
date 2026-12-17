@@ -5,7 +5,8 @@ use super::{
     send_client_actions,
 };
 use crate::player::{
-    MoveIntent, MoveVelocity, Player, PlayerOwner, Stamina, WalkAnim, step_player_motion,
+    MoveIntent, MoveVelocity, PLAYER_FOOT_RADIUS, Player, PlayerOwner, Stamina, WalkAnim,
+    step_player_motion,
 };
 use crate::session::{
     InputAck, InviteKey, PlayerAction, PlayerInput, PlayerSlot, SessionState, SlotAction,
@@ -95,7 +96,7 @@ fn reconciliation_restores_acked_state_and_replays_only_newer_inputs() {
             dir: Vec2::X,
             ..default()
         },
-        super::PLAYER_BODY_RADIUS,
+        PLAYER_FOOT_RADIUS,
         0.1,
         crate::arena::Arena::default().half,
         &[],

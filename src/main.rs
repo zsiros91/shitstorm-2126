@@ -5,6 +5,7 @@
 
 mod arena;
 mod assets;
+mod blood;
 mod camera;
 mod client_view;
 mod collision;
@@ -131,6 +132,7 @@ fn main() {
             fx::FxPlugin,
             camera::CameraPlugin,
             arena::ArenaPlugin,
+            blood::BloodPlugin,
             healthbar::HealthBarPlugin,
             interaction::InteractionPlugin,
             items::ItemsPlugin,

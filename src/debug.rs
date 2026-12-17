@@ -314,7 +314,12 @@ fn debug_draw(
 
     for (transform, body, hurtbox) in &player {
         let center = transform.translation.xy();
-        draw_collider(&mut gizmos, center, *body, Color::srgb(0.2, 0.8, 1.0));
+        draw_collider(
+            &mut gizmos,
+            center + crate::player::PLAYER_FOOT_OFFSET,
+            *body,
+            Color::srgb(0.2, 0.8, 1.0),
+        );
         draw_collider(&mut gizmos, center, hurtbox.0, Color::srgb(1.0, 0.2, 0.7));
     }
 
@@ -330,8 +335,8 @@ fn debug_draw(
     for (transform, static_collider) in &statics {
         draw_collider(
             &mut gizmos,
-            transform.translation.xy(),
-            static_collider.0,
+            static_collider.center(transform.translation.xy()),
+            static_collider.collider,
             Color::srgb(1.0, 0.65, 0.15),
         );
     }

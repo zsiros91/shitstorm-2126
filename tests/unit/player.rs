@@ -1,7 +1,12 @@
 use bevy::prelude::*;
 use bevy::state::app::StatesPlugin;
 
-use super::{WalkAnim, is_host, player_atlas_index, spawn_rejoined_client, starting_inventory};
+use super::{
+    MoveIntent, MoveVelocity, PLAYER_FOOT_OFFSET, PLAYER_FOOT_RADIUS, PLAYER_SIZE, Stamina,
+    WalkAnim, is_host, player_atlas_index, spawn_rejoined_client, starting_inventory,
+    step_player_motion,
+};
+use crate::collision::Collider;
 use crate::combat::Health;
 use crate::items::{AmmoCaliber, ItemDefs, ItemId};
 use crate::session::{InviteKey, PlayerSlot, SessionState};
@@ -51,6 +56,42 @@ fn player_animation_frames_match_the_sheet_rows() {
         3 * columns + 1
     );
     assert_eq!(player_atlas_index(&animation, Some(1), true), 4 * columns);
+}
+
+fn run_player_into(start: Vec2, dir: Vec2, statics: &[(Vec2, Collider)]) -> Transform {
+    let mut transform = Transform::from_translation(start.extend(0.0));
+    let mut stamina = Stamina::default();
+    let mut velocity = MoveVelocity::default();
+    let intent = MoveIntent { dir, ..default() };
+    for _ in 0..300 {
+        step_player_motion(
+            &mut transform,
+            &mut stamina,
+            &mut velocity,
+            &intent,
+            PLAYER_FOOT_RADIUS,
+            1.0 / 60.0,
+            Vec2::splat(500.0),
+            statics,
+        );
+    }
+    transform
+}
+
+#[test]
+fn foot_collider_stops_at_wall_edges_and_lets_body_overlap_from_the_south() {
+    let half = Vec2::new(16.0, 16.0);
+    let statics = [(Vec2::ZERO, Collider::aabb(half))];
+    let body_half_height = PLAYER_SIZE.y * 0.5;
+
+    let south = run_player_into(Vec2::new(0.0, -80.0), Vec2::Y, &statics);
+    let expected_south = -half.y - PLAYER_FOOT_RADIUS - PLAYER_FOOT_OFFSET.y;
+    assert!((south.translation.y - expected_south).abs() < 0.05);
+    assert!(south.translation.y + body_half_height > -half.y);
+
+    let north = run_player_into(Vec2::new(0.0, 80.0), -Vec2::Y, &statics);
+    let expected_north = half.y + PLAYER_FOOT_RADIUS - PLAYER_FOOT_OFFSET.y;
+    assert!((north.translation.y - expected_north).abs() < 0.05);
 }
 
 #[test]

@@ -26,7 +26,29 @@ impl Collider {
 }
 
 #[derive(Component, Clone, Copy, Debug)]
-pub struct StaticCollider(pub Collider);
+pub struct StaticCollider {
+    pub collider: Collider,
+    /// Offset of the collider centre from the entity's [`Transform`], so a tall sprite
+    /// can be blocked at its base instead of its middle.
+    pub offset: Vec2,
+}
+
+impl StaticCollider {
+    pub fn centered(collider: Collider) -> Self {
+        Self {
+            collider,
+            offset: Vec2::ZERO,
+        }
+    }
+
+    pub fn at(offset: Vec2, collider: Collider) -> Self {
+        Self { collider, offset }
+    }
+
+    pub fn center(&self, origin: Vec2) -> Vec2 {
+        origin + self.offset
+    }
+}
 
 /// Every [`StaticCollider`] in a spatial grid, built once and only rebuilt when one is
 /// added or removed (walls at level start, turrets when placed or destroyed). Systems
@@ -99,9 +121,11 @@ pub(crate) fn rebuild_static_colliders(
     }
     colliders.grid.clear();
     for (entity, transform, collider) in &statics {
-        colliders
-            .grid
-            .insert(Some(entity), transform.translation.xy(), collider.0);
+        colliders.grid.insert(
+            Some(entity),
+            collider.center(transform.translation.xy()),
+            collider.collider,
+        );
     }
 }
 

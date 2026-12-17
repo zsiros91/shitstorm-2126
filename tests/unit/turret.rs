@@ -1,12 +1,13 @@
 use super::{
-    Battery, Collider, TURRET_AMMO_CALIBER, TURRET_AMMO_MAX, TURRET_RANGE, TURRET_ROUNDS_PER_BOX,
+    Battery, Collider, TURRET_AMMO_CALIBER, TURRET_AMMO_MAX, TURRET_BASE_OFFSET,
+    TURRET_BASE_RADIUS, TURRET_RANGE, TURRET_ROUNDS_PER_BOX, TURRET_SIZE, TURRET_TARGET_RADIUS,
     Turret, TurretBarKind, TurretState, closest_target, rotate_angle_towards,
     shortest_angle_difference, turret_position_next_to_player, turret_position_valid,
     update_turret_bars, update_turrets,
 };
 use crate::items::AmmoCaliber;
 use crate::weapon::WeaponKind;
-use bevy::prelude::{App, Color, IntoScheduleConfigs, Update, Vec2, World};
+use bevy::prelude::{App, Color, IntoScheduleConfigs, Transform, Update, Vec2, World};
 
 #[test]
 fn turret_selects_the_closest_enemy_inside_its_range() {
@@ -56,6 +57,11 @@ fn turret_placement_rejects_bounds_and_overlapping_obstacles() {
     assert!(!turret_position_valid(
         Vec2::ZERO,
         arena_half,
+        [(Vec2::new(20.0, 0.0), Collider::circle(14.0))].into_iter()
+    ));
+    assert!(turret_position_valid(
+        Vec2::ZERO,
+        arena_half,
         [(Vec2::new(30.0, 0.0), Collider::circle(14.0))].into_iter()
     ));
     assert!(!turret_position_valid(
@@ -63,6 +69,61 @@ fn turret_placement_rejects_bounds_and_overlapping_obstacles() {
         arena_half,
         [(Vec2::ZERO, Collider::aabb(Vec2::splat(2.0)))].into_iter()
     ));
+}
+
+#[test]
+fn turret_footprint_matches_its_visible_base_not_the_sprite_centre() {
+    let visible_base_bottom = -TURRET_SIZE.y * 0.5;
+    let visible_base_top = visible_base_bottom + 24.0;
+
+    const {
+        assert!(TURRET_TARGET_RADIUS > TURRET_BASE_RADIUS);
+        assert!(TURRET_BASE_OFFSET.y < 0.0);
+    }
+    assert!(TURRET_BASE_OFFSET.y - TURRET_BASE_RADIUS >= visible_base_bottom);
+    assert!(TURRET_BASE_OFFSET.y + TURRET_BASE_RADIUS <= visible_base_top);
+}
+
+#[test]
+fn player_foot_collider_reaches_both_sides_of_a_turret_base() {
+    use crate::player::{
+        MoveIntent, MoveVelocity, PLAYER_FOOT_OFFSET, PLAYER_FOOT_RADIUS, Stamina,
+        step_player_motion,
+    };
+
+    let statics = [(TURRET_BASE_OFFSET, Collider::circle(TURRET_BASE_RADIUS))];
+    let settle = |start: Vec2, dir: Vec2| {
+        let mut transform = Transform::from_translation(start.extend(0.0));
+        let mut stamina = Stamina::default();
+        let mut velocity = MoveVelocity::default();
+        let intent = MoveIntent {
+            dir,
+            ..Default::default()
+        };
+        for _ in 0..300 {
+            step_player_motion(
+                &mut transform,
+                &mut stamina,
+                &mut velocity,
+                &intent,
+                PLAYER_FOOT_RADIUS,
+                1.0 / 60.0,
+                Vec2::splat(500.0),
+                &statics,
+            );
+        }
+        transform.translation.y
+    };
+
+    let south = settle(Vec2::new(0.0, -80.0), Vec2::Y);
+    let expected_south =
+        TURRET_BASE_OFFSET.y - TURRET_BASE_RADIUS - PLAYER_FOOT_RADIUS - PLAYER_FOOT_OFFSET.y;
+    assert!((south - expected_south).abs() < 0.05);
+
+    let north = settle(Vec2::new(0.0, 80.0), -Vec2::Y);
+    let expected_north =
+        TURRET_BASE_OFFSET.y + TURRET_BASE_RADIUS + PLAYER_FOOT_RADIUS - PLAYER_FOOT_OFFSET.y;
+    assert!((north - expected_north).abs() < 0.05);
 }
 
 #[test]

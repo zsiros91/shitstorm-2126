@@ -101,7 +101,7 @@ fn static_world(colliders: &[(Vec2, Collider)]) -> (App, Vec<Entity>) {
             app.world_mut()
                 .spawn((
                     Transform::from_translation(position.extend(0.0)),
-                    StaticCollider(collider),
+                    StaticCollider::centered(collider),
                 ))
                 .id()
         })
@@ -152,11 +152,31 @@ fn static_grid_follows_colliders_being_added_and_removed() {
 
     app.world_mut().spawn((
         Transform::from_xyz(50.0, 0.0, 0.0),
-        StaticCollider(Collider::circle(10.0)),
+        StaticCollider::centered(Collider::circle(10.0)),
     ));
     app.update();
     app.world()
         .resource::<StaticColliders>()
         .collect_near(Vec2::new(50.0, 0.0), 10.0, &mut nearby);
     assert_eq!(nearby.len(), 1);
+}
+
+#[test]
+fn static_collider_offset_shifts_its_grid_position() {
+    let mut app = App::new();
+    app.add_plugins(CollisionPlugin);
+    app.world_mut().spawn((
+        Transform::from_xyz(0.0, 20.0, 0.0),
+        StaticCollider::at(Vec2::new(0.0, -20.0), Collider::circle(5.0)),
+    ));
+    app.update();
+
+    let colliders = app.world().resource::<StaticColliders>();
+    let mut nearby = Vec::new();
+    colliders.collect_near(Vec2::ZERO, 10.0, &mut nearby);
+    assert_eq!(nearby.len(), 1);
+    assert_eq!(nearby[0].0, Vec2::ZERO);
+
+    assert!(colliders.line_blocked(Vec2::new(-10.0, 0.0), Vec2::new(10.0, 0.0)));
+    assert!(!colliders.line_blocked(Vec2::new(-10.0, 20.0), Vec2::new(10.0, 20.0)));
 }

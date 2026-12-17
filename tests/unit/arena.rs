@@ -170,10 +170,12 @@ fn wall_tops_occlude_a_player_pressed_against_the_north_side() {
     let grid = 16.0;
     let wall_bottom = -160.0;
     let top_z = wall_tile_sort_y(wall_bottom + grid * 1.5, grid, true);
-    let player_radius = 5.0;
+    let foot_offset = crate::player::PLAYER_FOOT_OFFSET;
+    let foot_radius = crate::player::PLAYER_FOOT_RADIUS;
     let player_half_height = crate::player::PLAYER_SIZE.y * 0.5;
-    let behind_z = y_sort(wall_bottom + player_radius);
-    let in_front_z = y_sort(wall_bottom - player_radius - player_half_height);
+    let actor_z = |foot_y: f32| y_sort(foot_y - foot_offset.y - player_half_height);
+    let behind_z = actor_z(wall_bottom + grid + foot_radius);
+    let in_front_z = actor_z(wall_bottom - foot_radius);
     assert!(
         top_z > behind_z,
         "wall top must sort above a player pressed against its north side"

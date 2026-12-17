@@ -13,15 +13,14 @@ use crate::collision::{Collider, StaticColliders};
 use crate::combat::Dead;
 use crate::interaction::InteractIntent;
 use crate::player::{
-    Aim, MoveIntent, MoveVelocity, Player, PlayerOwner, Stamina, WalkAnim, advance_player_walk,
-    step_player_motion,
+    Aim, MoveIntent, MoveVelocity, PLAYER_FOOT_OFFSET, PLAYER_FOOT_RADIUS, Player, PlayerOwner,
+    Stamina, WalkAnim, advance_player_walk, step_player_motion,
 };
 use crate::session::{
     InputAck, MAX_INPUT_DT, PlayerAction, PlayerInput, SessionRole, SessionState, SlotAction,
 };
 use crate::states::{GameSet, gameplay_active};
 
-const PLAYER_BODY_RADIUS: f32 = 5.0;
 const MAX_PENDING_INPUTS: usize = 120;
 /// Time constant for easing remote entities toward their latest snapshot.
 const REMOTE_SMOOTHING_SECONDS: f32 = 0.03;
@@ -277,7 +276,7 @@ fn predict_step(
         fire: input.fire,
     };
     colliders.collect_near(
-        transform.translation.xy(),
+        transform.translation.xy() + PLAYER_FOOT_OFFSET,
         crate::player::COLLISION_QUERY_RADIUS,
         nearby,
     );
@@ -286,7 +285,7 @@ fn predict_step(
         stamina,
         velocity,
         &intent,
-        PLAYER_BODY_RADIUS,
+        PLAYER_FOOT_RADIUS,
         input.dt,
         arena_half,
         nearby,

@@ -19,7 +19,12 @@ use vleue_navigator::prelude::PrimitiveObstacle;
 
 pub(crate) const TURRET_SIZE: Vec2 = Vec2::splat(38.0);
 pub(crate) const TURRET_HEAD_SIZE: Vec2 = Vec2::new(38.0, 20.0);
-const TURRET_COLLISION_RADIUS: f32 = 17.0;
+/// Bullet/blast target hitbox radius, centred on the sprite.
+const TURRET_TARGET_RADIUS: f32 = 17.0;
+/// The visible base occupies the bottom 24x21 pixels of the 38x38 sprite, so movement
+/// collision and pathing use this smaller footprint shifted down to the base.
+const TURRET_BASE_OFFSET: Vec2 = Vec2::new(0.0, -7.0);
+const TURRET_BASE_RADIUS: f32 = 10.5;
 const TURRET_PLACEMENT_OFFSET: f32 = 36.0;
 const TURRET_MAX_COUNT: usize = 4;
 const TURRET_PLACEMENT_COOLDOWN: f32 = 0.25;
@@ -253,9 +258,12 @@ fn place_turret(
         return;
     };
     let position = turret_position_next_to_player(player_transform.translation.xy(), aim.angle);
-    let obstacles = statics
-        .iter()
-        .map(|(transform, collider)| (transform.translation.xy(), collider.0));
+    let obstacles = statics.iter().map(|(transform, collider)| {
+        (
+            collider.center(transform.translation.xy()),
+            collider.collider,
+        )
+    });
     if !turret_position_valid(position, arena.half, obstacles) {
         return;
     }
@@ -274,19 +282,18 @@ fn turret_position_valid(
     arena_half: Vec2,
     mut obstacles: impl Iterator<Item = (Vec2, Collider)>,
 ) -> bool {
-    let limit = arena_half - Vec2::splat(TURRET_COLLISION_RADIUS);
-    if position.abs().cmpgt(limit).any() {
+    let base = position + TURRET_BASE_OFFSET;
+    let limit = arena_half - Vec2::splat(TURRET_BASE_RADIUS);
+    if base.abs().cmpgt(limit).any() {
         return false;
     }
 
     obstacles.all(|(obstacle_position, collider)| match collider {
         Collider::Circle { radius } => {
-            position.distance_squared(obstacle_position)
-                >= (TURRET_COLLISION_RADIUS + radius).powi(2)
+            base.distance_squared(obstacle_position) >= (TURRET_BASE_RADIUS + radius).powi(2)
         }
         Collider::Aabb { half } => {
-            circle_aabb_pushout(position, TURRET_COLLISION_RADIUS, obstacle_position, half)
-                .is_none()
+            circle_aabb_pushout(base, TURRET_BASE_RADIUS, obstacle_position, half).is_none()
         }
     })
 }
@@ -304,18 +311,19 @@ fn spawn_turret(commands: &mut Commands, assets: &GameAssets, position: Vec2) ->
             TurretState::basic(),
             Health::new(TURRET_HEALTH),
             HitFlash::default(),
-            Collider::circle(TURRET_COLLISION_RADIUS),
-            StaticCollider(Collider::circle(TURRET_COLLISION_RADIUS)),
+            Collider::circle(TURRET_TARGET_RADIUS),
+            StaticCollider::at(TURRET_BASE_OFFSET, Collider::circle(TURRET_BASE_RADIUS)),
             DespawnOnExit(GameState::Playing),
         ))
         .id();
     // A navmesh-akadály külön, mozdulatlan entitás: a turret fejének forgása miatt a
     // turret saját `GlobalTransform`-ja folyamatosan "változna", és a navmesh frissítő
     // ezt akadálymozgásnak venné (másodpercenként ~5 újraépítés turrettel).
+    let base = position + TURRET_BASE_OFFSET;
     commands.spawn((
         TurretNavObstacle { owner: entity },
-        Transform::from_xyz(position.x, position.y, 0.0),
-        PrimitiveObstacle::Circle(Circle::new(TURRET_COLLISION_RADIUS)),
+        Transform::from_xyz(base.x, base.y, 0.0),
+        PrimitiveObstacle::Circle(Circle::new(TURRET_BASE_RADIUS)),
         NavigationObstacle,
         DespawnOnExit(GameState::Playing),
     ));

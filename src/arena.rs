@@ -134,7 +134,7 @@ fn spawn_arena(mut commands: Commands, map: Res<MapLayout>) {
     for wall in &map.walls {
         commands.spawn((
             Transform::from_xyz(wall.center.x, wall.center.y, 0.0),
-            StaticCollider(wall_collider),
+            StaticCollider::centered(wall_collider),
             navigation_obstacle(wall_collider),
             NavigationObstacle,
             DespawnOnExit(GameState::Playing),
